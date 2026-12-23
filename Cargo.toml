@@ -8,6 +8,13 @@ repository = "https://github.com/Samek86/gpui-98"
 keywords = ["gpui", "gui", "windows-98", "retro", "desktop"]
 categories = ["gui"]
 
+[features]
+default = ["shell", "datagrid", "colorpicker", "dock"]
+shell = []
+datagrid = []
+colorpicker = []
+dock = []
+
 [dependencies]
 # gpui-base primitives + GPUI itself, without the styled gpui-component
 # layer or its assets: gpui-98 owns the whole presentation.

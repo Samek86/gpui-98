@@ -5,7 +5,7 @@
 use std::rc::Rc;
 
 use gpui_kit::base::Popup;
-use gpui_kit::base::input::{Input, InputState};
+use gpui_kit::base::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Anchor, AnyElement, App, Bounds, ElementId, Entity, FocusHandle, IntoElement, MouseButton,
@@ -18,6 +18,7 @@ use crate::label::Label;
 use crate::metrics;
 use crate::theme::{FONT_FAMILY, Scheme};
 
+type MultiSelectHandler = Rc<dyn Fn(Vec<usize>, &mut Window, &mut App)>;
 pub type ClickHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 pub type SelectHandler = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 pub type ChangeHandler = Rc<dyn Fn(f32, &mut Window, &mut App)>;
@@ -216,6 +217,8 @@ macro_rules! toggle_control {
             label: String,
             scheme: Scheme,
             $field: bool,
+            #[allow(dead_code)]
+            check_state: CheckState,
             disabled: bool,
             on_click: Option<ClickHandler>,
         }
@@ -227,6 +230,7 @@ macro_rules! toggle_control {
                     label: label.into(),
                     scheme,
                     $field: false,
+                    check_state: CheckState::Unchecked,
                     disabled: false,
                     on_click: None,
                 }
@@ -247,9 +251,33 @@ macro_rules! toggle_control {
     };
 }
 
+/// Win98 three-state check box value (BS_AUTO3STATE).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckState {
+    Unchecked,
+    Checked,
+    Indeterminate,
+}
+impl CheckState {
+    pub fn next(self, three_state: bool) -> Self {
+        match (self, three_state) {
+            (CheckState::Unchecked, _) => CheckState::Checked,
+            (CheckState::Checked, true) => CheckState::Indeterminate,
+            _ => CheckState::Unchecked,
+        }
+    }
+}
+
 toggle_control!(CheckBox, checked, checked);
 toggle_control!(RadioButton, selected, selected);
 
+impl CheckBox {
+    pub fn state(mut self, state: CheckState) -> Self {
+        self.check_state = state;
+        self.checked = state == CheckState::Checked;
+        self
+    }
+}
 impl RenderOnce for CheckBox {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = self.scheme;
@@ -277,8 +305,15 @@ impl RenderOnce for CheckBox {
                     .relative()
                     .w(px(metrics::CHECKBOX_SIZE))
                     .h(px(metrics::CHECKBOX_SIZE))
-                    .bg(scheme.window)
-                    .when(self.checked, |d| d.child(check_mark(scheme)))
+                    .bg(if self.check_state == CheckState::Indeterminate {
+                        scheme.control
+                    } else {
+                        scheme.window
+                    })
+                    .when(
+                        self.checked || self.check_state == CheckState::Indeterminate,
+                        |d| d.child(check_mark(scheme)),
+                    )
                     .child(bevel_overlay(BevelStyle::Sunken, scheme)),
             )
             .child(
@@ -406,28 +441,80 @@ impl RenderOnce for GroupBox {
 
 #[derive(IntoElement)]
 pub struct TextBox {
-    state: Entity<InputState>,
+    state: Option<Entity<InputState>>,
+    textarea: Option<Entity<TextareaState>>,
     scheme: Scheme,
+    height: f32,
+    disabled: bool,
 }
 
 impl TextBox {
     pub fn new(state: Entity<InputState>, scheme: Scheme) -> Self {
-        Self { state, scheme }
+        Self {
+            state: Some(state),
+            textarea: None,
+            scheme,
+            height: metrics::TEXTBOX_HEIGHT,
+            disabled: false,
+        }
+    }
+    /// Password edit: create the state with `InputState::new(..).masked(true)`;
+    /// this constructor documents intent and keeps the classic height.
+    pub fn password(state: Entity<InputState>, scheme: Scheme) -> Self {
+        Self::new(state, scheme)
+    }
+    pub fn multiline(state: Entity<TextareaState>, scheme: Scheme) -> Self {
+        Self {
+            state: None,
+            textarea: Some(state),
+            scheme,
+            height: 64.0,
+            disabled: false,
+        }
+    }
+    pub fn height(mut self, height: f32) -> Self {
+        self.height = height;
+        self
+    }
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
     }
 }
 
 impl RenderOnce for TextBox {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let scheme = self.scheme;
+        let multiline = self.textarea.is_some();
         base_font(scheme)
             .relative()
-            .h(px(metrics::TEXTBOX_HEIGHT))
-            .bg(scheme.window)
-            .text_color(scheme.window_text)
+            .h(px(self.height))
+            .bg(if self.disabled {
+                scheme.control
+            } else {
+                scheme.window
+            })
+            .text_color(if self.disabled {
+                scheme.gray_text
+            } else {
+                scheme.window_text
+            })
             .px(px(metrics::TEXTBOX_PADDING_X))
+            .when(multiline, |d| d.py(px(2.0)))
             .flex()
-            .items_center()
-            .child(div().flex_1().child(Input::new(&self.state)))
+            .when(!multiline, |d| d.items_center())
+            .child(
+                div().flex_1().h_full().children(
+                    self.state
+                        .iter()
+                        .map(|st| Input::new(st).into_any_element())
+                        .chain(
+                            self.textarea
+                                .iter()
+                                .map(|st| Textarea::new(st).into_any_element()),
+                        ),
+                ),
+            )
             .child(bevel_overlay(BevelStyle::Sunken, scheme))
     }
 }
@@ -506,6 +593,10 @@ pub struct ListBox {
     selected: Option<usize>,
     height: f32,
     on_select: Option<SelectHandler>,
+    multi: bool,
+    selected_set: Vec<usize>,
+    on_select_multi: Option<MultiSelectHandler>,
+    disabled: bool,
 }
 
 impl ListBox {
@@ -517,6 +608,10 @@ impl ListBox {
             selected: None,
             height: 86.0,
             on_select: None,
+            multi: false,
+            selected_set: Vec::new(),
+            on_select_multi: None,
+            disabled: false,
         }
     }
     pub fn items(mut self, items: Vec<String>) -> Self {
@@ -535,6 +630,25 @@ impl ListBox {
         self.on_select = Some(Rc::new(f));
         self
     }
+    pub fn multi(mut self, multi: bool) -> Self {
+        self.multi = multi;
+        self
+    }
+    pub fn selected_set(mut self, set: Vec<usize>) -> Self {
+        self.selected_set = set;
+        self
+    }
+    pub fn on_select_multi(
+        mut self,
+        f: impl Fn(Vec<usize>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_select_multi = Some(Rc::new(f));
+        self
+    }
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
 }
 
 impl RenderOnce for ListBox {
@@ -546,13 +660,43 @@ impl RenderOnce for ListBox {
         let count = self.items.len();
         let on_select = self.on_select;
         let key_select = on_select.clone();
+        let multi = self.multi;
+        let selected_set = self.selected_set.clone();
+        let on_multi = self.on_select_multi.clone();
+        let key_multi = on_multi.clone();
+        let disabled = self.disabled;
+        // Virtualized: only the visible window of rows is rendered; the
+        // scroll offset follows the selection and the mouse wheel.
+        let scroll_state = window.use_keyed_state((self.id.clone(), "scroll"), cx, |_, _| 0usize);
+        let visible_rows = (((self.height - metrics::LIST_PADDING * 2.0)
+            / metrics::LIST_ITEM_HEIGHT)
+            .floor() as usize)
+            .max(1);
+        let focus_row = selected.unwrap_or(0);
+        let mut start = *scroll_state.read(cx);
+        if focus_row < start {
+            start = focus_row;
+        }
+        if focus_row >= start + visible_rows {
+            start = focus_row + 1 - visible_rows;
+        }
+        start = start.min(count.saturating_sub(visible_rows));
+        let wheel_state = scroll_state.clone();
         let rows: Vec<AnyElement> = self
             .items
             .into_iter()
             .enumerate()
+            .skip(start)
+            .take(visible_rows)
             .map(|(i, item)| {
-                let is_sel = selected == Some(i);
+                let is_sel = if multi {
+                    selected_set.contains(&i)
+                } else {
+                    selected == Some(i)
+                };
                 let handler = on_select.clone();
+                let multi_handler = on_multi.clone();
+                let set_snapshot = selected_set.clone();
                 div()
                     .id((self.id.clone(), format!("item-{}", i)))
                     .relative()
@@ -561,16 +705,47 @@ impl RenderOnce for ListBox {
                     .flex()
                     .items_center()
                     .when(is_sel, |d| d.bg(scheme.highlight))
-                    .on_click(move |_, window, cx| {
+                    .on_click(move |event, window, cx| {
+                        if disabled {
+                            return;
+                        }
+                        if multi {
+                            let mut set = set_snapshot.clone();
+                            if event.modifiers().control || event.modifiers().platform {
+                                if let Some(pos) = set.iter().position(|&x| x == i) {
+                                    set.remove(pos);
+                                } else {
+                                    set.push(i);
+                                }
+                            } else if event.modifiers().shift {
+                                let anchor = set.first().copied().unwrap_or(i);
+                                let (lo, hi) = if anchor <= i {
+                                    (anchor, i)
+                                } else {
+                                    (i, anchor)
+                                };
+                                set = (lo..=hi).collect();
+                            } else {
+                                set = vec![i];
+                            }
+                            set.sort_unstable();
+                            if let Some(f) = &multi_handler {
+                                f(set, window, cx);
+                            }
+                        }
                         if let Some(f) = &handler {
                             f(i, window, cx);
                         }
                     })
-                    .child(Label::new(item, scheme).color(if is_sel {
-                        scheme.highlight_text
-                    } else {
-                        scheme.window_text
-                    }))
+                    .child(
+                        Label::new(item, scheme)
+                            .disabled(disabled)
+                            .color(if is_sel {
+                                scheme.highlight_text
+                            } else {
+                                scheme.window_text
+                            }),
+                    )
                     .when(is_sel && focused, |d| {
                         d.child(focus_rect_overlay(0.0, scheme.highlight_text))
                     })
@@ -587,11 +762,37 @@ impl RenderOnce for ListBox {
             .flex_col()
             .overflow_hidden()
             .track_focus(&focus.tab_index(0).tab_stop(true))
+            .on_scroll(move |event, _, cx| {
+                let dy = f32::from(event.delta.pixel_delta(px(15.0)).y);
+                wheel_state.update(cx, |v, cx| {
+                    let next = (*v as isize - (dy / 15.0) as isize)
+                        .clamp(0, count.saturating_sub(1) as isize)
+                        as usize;
+                    if next != *v {
+                        *v = next;
+                        cx.notify();
+                    }
+                });
+            })
             .on_key_down(move |event, window, cx| {
-                if count == 0 {
+                if count == 0 || disabled {
                     return;
                 }
                 let cur = selected.unwrap_or(0);
+                if multi && event.keystroke.key == "space" {
+                    let mut set = selected_set.clone();
+                    if let Some(pos) = set.iter().position(|&x| x == cur) {
+                        set.remove(pos);
+                    } else {
+                        set.push(cur);
+                    }
+                    set.sort_unstable();
+                    if let Some(f) = &key_multi {
+                        f(set, window, cx);
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
                 let next = match event.keystroke.key.as_str() {
                     "down" => Some((cur + 1).min(count - 1)),
                     "up" => Some(cur.saturating_sub(1)),
@@ -907,6 +1108,7 @@ pub struct TabControl {
     selected: usize,
     on_select: Option<SelectHandler>,
     children: Vec<AnyElement>,
+    tabs_per_row: usize,
 }
 
 impl TabControl {
@@ -918,7 +1120,14 @@ impl TabControl {
             selected: 0,
             on_select: None,
             children: Vec::new(),
+            tabs_per_row: usize::MAX,
         }
+    }
+    /// Multi-row property sheet: wrap after `per_row` tabs; the row
+    /// containing the selected tab moves next to the page (Win98).
+    pub fn tabs_per_row(mut self, per_row: usize) -> Self {
+        self.tabs_per_row = per_row.max(1);
+        self
     }
     pub fn tabs(mut self, tabs: Vec<String>) -> Self {
         self.tabs = tabs;
@@ -1085,6 +1294,27 @@ impl RenderOnce for TabControl {
                 }
             })
             .collect();
+        // Multi-row: chunk tabs; selected row renders last.
+        let per_row = self.tabs_per_row;
+        let row_count = if per_row == usize::MAX {
+            1
+        } else {
+            count.div_ceil(per_row).max(1)
+        };
+        let selected_row = if per_row == usize::MAX {
+            0
+        } else {
+            selected / per_row
+        };
+        let mut tab_iter = tabs.into_iter();
+        let mut rows: Vec<Vec<AnyElement>> = (0..row_count)
+            .map(|_| tab_iter.by_ref().take(per_row).collect())
+            .collect();
+        if row_count > 1 && selected_row + 1 < row_count {
+            let sel = rows.remove(selected_row);
+            rows.push(sel);
+        }
+        let strip_height = metrics::TAB_HEADER_MARGIN + metrics::TAB_HEIGHT * row_count as f32;
         base_font(scheme)
             .flex()
             .flex_col()
@@ -1092,12 +1322,12 @@ impl RenderOnce for TabControl {
                 div()
                     .id((self.id.clone(), "strip"))
                     .relative()
-                    .h(px(metrics::TAB_HEADER_MARGIN + metrics::TAB_HEIGHT))
+                    .h(px(strip_height))
                     .pt(px(metrics::TAB_HEADER_MARGIN))
                     .pl(px(metrics::TAB_HEADER_MARGIN))
                     .pr(px(metrics::TAB_HEADER_MARGIN))
                     .flex()
-                    .flex_row()
+                    .flex_col()
                     .items_start()
                     .track_focus(&focus.tab_index(0).tab_stop(true))
                     .on_key_down(move |event, window, cx| {
@@ -1115,7 +1345,15 @@ impl RenderOnce for TabControl {
                             f(i, window, cx);
                         }
                     })
-                    .children(tabs),
+                    .children(rows.into_iter().map(|row| {
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_start()
+                            .h(px(metrics::TAB_HEIGHT))
+                            .children(row)
+                            .into_any_element()
+                    })),
             )
             .child(
                 div()
@@ -1134,11 +1372,20 @@ impl RenderOnce for TabControl {
 pub struct ProgressBar {
     scheme: Scheme,
     value: f32,
+    smooth: bool,
 }
 
 impl ProgressBar {
     pub fn new(scheme: Scheme) -> Self {
-        Self { scheme, value: 0.0 }
+        Self {
+            scheme,
+            value: 0.0,
+            smooth: false,
+        }
+    }
+    pub fn smooth(mut self, smooth: bool) -> Self {
+        self.smooth = smooth;
+        self
     }
     pub fn value(mut self, value: f32) -> Self {
         self.value = value.clamp(0.0, 1.0);
@@ -1150,6 +1397,7 @@ impl RenderOnce for ProgressBar {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let scheme = self.scheme;
         let value = self.value;
+        let smooth = self.smooth;
         div()
             .relative()
             .h(px(metrics::PROGRESS_HEIGHT))
@@ -1165,6 +1413,16 @@ impl RenderOnce for ProgressBar {
                         let max_blocks = ((inner_w + metrics::PROGRESS_BLOCK_GAP) / pitch)
                             .floor()
                             .max(0.0) as usize;
+                        if smooth {
+                            window.paint_quad(fill(
+                                Bounds::new(
+                                    point(bounds.origin.x + px(inset), bounds.origin.y + px(inset)),
+                                    size(px(inner_w * value), px(inner_h)),
+                                ),
+                                scheme.highlight,
+                            ));
+                            return;
+                        }
                         let filled = (value * max_blocks as f32).floor() as usize;
                         for i in 0..filled.min(max_blocks) {
                             window.paint_quad(fill(
@@ -1195,6 +1453,7 @@ impl RenderOnce for ProgressBar {
 pub struct StatusBar {
     scheme: Scheme,
     panels: Vec<(String, Option<f32>)>,
+    size_grip: bool,
 }
 
 impl StatusBar {
@@ -1202,7 +1461,12 @@ impl StatusBar {
         Self {
             scheme,
             panels: Vec::new(),
+            size_grip: false,
         }
+    }
+    pub fn size_grip(mut self, grip: bool) -> Self {
+        self.size_grip = grip;
+        self
     }
     pub fn panel(mut self, text: impl Into<String>, width: Option<f32>) -> Self {
         self.panels.push((text.into(), width));
@@ -1213,7 +1477,9 @@ impl StatusBar {
 impl RenderOnce for StatusBar {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let scheme = self.scheme;
+        let grip = self.size_grip;
         base_font(scheme)
+            .relative()
             .flex()
             .flex_row()
             .gap(px(metrics::STATUS_PANEL_GAP))
@@ -1231,6 +1497,39 @@ impl RenderOnce for StatusBar {
                     .child(bevel_overlay(BevelStyle::Etched, scheme))
                     .into_any_element()
             }))
+            .when(grip, |d| {
+                d.child(
+                    canvas(
+                        |_, _, _| {},
+                        move |bounds, _, window, _| {
+                            // Diagonal size-grip dots, bottom-right.
+                            for row in 0..3 {
+                                for col in 0..(3 - row) {
+                                    let x = bounds.origin.x + bounds.size.width
+                                        - px(4.0 + (col + row) as f32 * 4.0);
+                                    let y = bounds.origin.y + bounds.size.height
+                                        - px(4.0 + row as f32 * 4.0);
+                                    window.paint_quad(fill(
+                                        Bounds::new(point(x, y), size(px(2.0), px(2.0))),
+                                        scheme.control_light_light,
+                                    ));
+                                    window.paint_quad(fill(
+                                        Bounds::new(
+                                            point(x - px(1.0), y - px(1.0)),
+                                            size(px(2.0), px(2.0)),
+                                        ),
+                                        scheme.control_dark,
+                                    ));
+                                }
+                            }
+                        },
+                    )
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+                )
+            })
     }
 }
 
@@ -1288,6 +1587,13 @@ impl RenderOnce for ToolBar {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ToolTextLayout {
+    Below,
+    Right,
+    None,
+}
+
 #[derive(IntoElement)]
 pub struct ToolButton {
     id: ElementId,
@@ -1296,6 +1602,9 @@ pub struct ToolButton {
     toggled: bool,
     disabled: bool,
     on_click: Option<ClickHandler>,
+    icon: Option<crate::icon::IconKind>,
+    layout: ToolTextLayout,
+    large_icon: bool,
 }
 
 impl ToolButton {
@@ -1307,7 +1616,22 @@ impl ToolButton {
             toggled: false,
             disabled: false,
             on_click: None,
+            icon: None,
+            layout: ToolTextLayout::Right,
+            large_icon: false,
         }
+    }
+    pub fn icon(mut self, kind: crate::icon::IconKind) -> Self {
+        self.icon = Some(kind);
+        self
+    }
+    pub fn layout(mut self, layout: ToolTextLayout) -> Self {
+        self.layout = layout;
+        self
+    }
+    pub fn large_icon(mut self, large: bool) -> Self {
+        self.large_icon = large;
+        self
     }
     pub fn toggled(mut self, toggled: bool) -> Self {
         self.toggled = toggled;
@@ -1335,10 +1659,21 @@ impl RenderOnce for ToolButton {
         let hover_set = hover_state.clone();
         let down_state = pressed_state.clone();
         let up_state = pressed_state.clone();
+        let layout = self.layout;
+        let icon_kind = self.icon;
+        let icon_size = if self.large_icon {
+            metrics::TOOLBAR_ICON_LARGE
+        } else {
+            metrics::TOOLBAR_ICON_SMALL
+        };
+        let height = match layout {
+            ToolTextLayout::Below => icon_size + 16.0,
+            _ => metrics::TOOLBAR_BUTTON_HEIGHT.max(icon_size + 6.0),
+        };
         base_font(scheme)
             .id(self.id)
             .relative()
-            .h(px(metrics::TOOLBAR_BUTTON_HEIGHT))
+            .h(px(height))
             .px(px(metrics::TOOLBAR_BUTTON_PADDING_X))
             .bg(scheme.control)
             .flex()
@@ -1360,11 +1695,21 @@ impl RenderOnce for ToolButton {
             })
             .child(
                 div()
+                    .flex()
+                    .when(layout == ToolTextLayout::Below, |d| d.flex_col())
+                    .when(layout != ToolTextLayout::Below, |d| d.flex_row())
+                    .items_center()
+                    .gap(px(3.0))
                     .when(pressed, |d| {
                         d.pl(px(metrics::PRESSED_OFFSET))
                             .pt(px(metrics::PRESSED_OFFSET))
                     })
-                    .child(Label::new(self.label, scheme).disabled(disabled)),
+                    .when_some(icon_kind, |d, kind| {
+                        d.child(crate::icon::icon(kind, icon_size, scheme, disabled))
+                    })
+                    .when(layout != ToolTextLayout::None, |d| {
+                        d.child(Label::new(self.label.clone(), scheme).disabled(disabled))
+                    }),
             )
             .when(pressed, |d| {
                 d.child(bevel_overlay(BevelStyle::ThinPressed, scheme))
