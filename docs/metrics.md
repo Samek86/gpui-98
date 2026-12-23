@@ -105,3 +105,27 @@ right edge #808080 x89 + #000000 x90 adjacent to the next tab's
 white left edge x91. Tab click switching, Right-arrow keyboard
 switching and the focus dotted rect (margin 4,4,4,2) verified by
 Xvfb input injection captures.
+
+### Windows real-machine measured 2026-12-24 (captures/gallery-windows.png)
+
+Home PC (Windows 10, 2560x1440, DPI 96): `cargo test --lib` and
+`cargo build --example gallery` pass (debug exe 43,326,464 bytes in
+the shared CARGO_TARGET). Capture cropped to the 760x470 scene:
+desktop `#008080`, selection `#000080`, caption gradient band 18px
+(y23..40, `#000080`-ish dithered left to `#1084d0`-ish right), tab
+geometry identical to Linux (selected x53..90 y95..115 38x21,
+unselected 32x18 y97..114, page top bevel y115/y116 interrupted
+under the selected tab). Fonts are the real system Tahoma /
+MS UI Gothic (tahoma.ttf, msgothic.ttc, gulim.ttc present) and read
+much closer to Win98 than the Linux fallback; intermediate-gray AA
+pixels in the tab text region: 246 (Windows) vs 389 (Linux) of 2625,
+so still anti-aliased, not bitmap-identical.
+Verified by synthetic input: tab click + focus dotted rect, menu
+dropdown, combo dropdown + scheme switch to Standard, OK counter,
+TextBox typing (ASCII and Japanese unicode insertion), caption
+maximize/minimize/close. Not verified / defects: IME composition
+(candidate conversion) — SendKeys bypasses IME; caption drag did
+not move the window under synthetic mouse input; menu does not
+close on Esc or outside click (closes by clicking the menu title
+again); maximize restore via caption button/double-click did not
+toggle back (restored via ShowWindow).
