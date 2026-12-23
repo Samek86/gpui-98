@@ -1,0 +1,1545 @@
+//! Classic controls. All are `RenderOnce` builders; internal pressed /
+//! hover / open state lives in keyed element state, selection state is
+//! owned by the application (controlled components).
+
+use std::rc::Rc;
+
+use gpui_kit::base::Popup;
+use gpui_kit::base::input::{Input, InputState};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    Anchor, AnyElement, App, Bounds, ElementId, Entity, FocusHandle, IntoElement, MouseButton,
+    ParentElement, RenderOnce, Styled, Window, canvas, div, fill, point, px, relative, size,
+};
+use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
+
+use crate::bevel::{BevelStyle, bevel_overlay, focus_rect_overlay};
+use crate::label::Label;
+use crate::metrics;
+use crate::theme::{FONT_FAMILY, Scheme};
+
+pub type ClickHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+pub type SelectHandler = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+pub type ChangeHandler = Rc<dyn Fn(f32, &mut Window, &mut App)>;
+
+fn focus_handle(id: &ElementId, window: &mut Window, cx: &mut App) -> FocusHandle {
+    window
+        .use_keyed_state((id.clone(), "focus"), cx, |_, cx| cx.focus_handle())
+        .read(cx)
+        .clone()
+}
+
+fn bool_state(
+    id: &ElementId,
+    key: &'static str,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<bool> {
+    window.use_keyed_state((id.clone(), key), cx, |_, _| false)
+}
+
+fn set_bool(state: &Entity<bool>, value: bool, cx: &mut App) {
+    state.update(cx, |v, cx| {
+        if *v != value {
+            *v = value;
+            cx.notify();
+        }
+    });
+}
+
+fn base_font(scheme: Scheme) -> gpui_kit::Div {
+    div()
+        .font_family(FONT_FAMILY)
+        .text_size(px(metrics::FONT_SIZE))
+        .line_height(relative(1.0))
+        .text_color(scheme.control_text)
+}
+
+// ---------------------------------------------------------------- Button
+
+#[derive(IntoElement)]
+pub struct Button {
+    id: ElementId,
+    label: String,
+    scheme: Scheme,
+    default: bool,
+    disabled: bool,
+    min_width: f32,
+    on_click: Option<ClickHandler>,
+}
+
+impl Button {
+    pub fn new(id: impl Into<ElementId>, label: impl Into<String>, scheme: Scheme) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            scheme,
+            default: false,
+            disabled: false,
+            min_width: metrics::BUTTON_MIN_WIDTH,
+            on_click: None,
+        }
+    }
+    pub fn default(mut self, default: bool) -> Self {
+        self.default = default;
+        self
+    }
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+    pub fn min_width(mut self, width: f32) -> Self {
+        self.min_width = width;
+        self
+    }
+    pub fn on_click(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Rc::new(f));
+        self
+    }
+}
+
+impl RenderOnce for Button {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let scheme = self.scheme;
+        let pressed_state = bool_state(&self.id, "pressed", window, cx);
+        let pressed = *pressed_state.read(cx) && !self.disabled;
+        let focus = focus_handle(&self.id, window, cx);
+        let focused = focus.is_focused(window) && !self.disabled;
+        let style = if pressed {
+            BevelStyle::RaisedPressed
+        } else if self.default {
+            BevelStyle::RaisedFocused
+        } else {
+            BevelStyle::Raised
+        };
+        let on_click = self.on_click;
+        let disabled = self.disabled;
+        let down_state = pressed_state.clone();
+        let up_state = pressed_state.clone();
+        base_font(scheme)
+            .id(self.id)
+            .relative()
+            .h(px(metrics::BUTTON_HEIGHT))
+            .min_w(px(self.min_width))
+            .px(px(metrics::BUTTON_PADDING_X))
+            .bg(scheme.control)
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(!disabled, |d| {
+                d.track_focus(&focus.tab_index(0).tab_stop(true))
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        set_bool(&down_state, true, cx);
+                    })
+                    .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+                        set_bool(&up_state, false, cx);
+                    })
+                    .on_click(move |_, window, cx| {
+                        if let Some(f) = &on_click {
+                            f(window, cx);
+                        }
+                    })
+            })
+            .when(disabled, |d| {
+                d.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            })
+            .child(
+                div()
+                    .when(pressed, |d| {
+                        d.pl(px(metrics::PRESSED_OFFSET))
+                            .pt(px(metrics::PRESSED_OFFSET))
+                    })
+                    .child(Label::new(self.label, scheme).disabled(disabled)),
+            )
+            .child(bevel_overlay(style, scheme))
+            .when(focused, |d| {
+                d.child(focus_rect_overlay(4.0, scheme.control_text))
+            })
+    }
+}
+
+// ------------------------------------------------------- CheckBox / Radio
+
+fn check_mark(scheme: Scheme) -> AnyElement {
+    // Thick pixel check, drawn as 1px quads in a 13x13 box.
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let pts: &[(f32, f32)] = &[
+                (3.0, 6.0),
+                (3.0, 7.0),
+                (4.0, 7.0),
+                (4.0, 8.0),
+                (5.0, 8.0),
+                (5.0, 9.0),
+                (6.0, 8.0),
+                (6.0, 7.0),
+                (7.0, 6.0),
+                (7.0, 5.0),
+                (8.0, 4.0),
+                (8.0, 3.0),
+                (9.0, 3.0),
+                (9.0, 4.0),
+                (8.0, 5.0),
+                (8.0, 6.0),
+                (7.0, 7.0),
+                (7.0, 8.0),
+                (6.0, 9.0),
+                (6.0, 10.0),
+                (5.0, 10.0),
+                (4.0, 9.0),
+                (3.0, 8.0),
+            ];
+            for (x, y) in pts {
+                window.paint_quad(fill(
+                    Bounds::new(
+                        point(bounds.origin.x + px(*x), bounds.origin.y + px(*y)),
+                        size(px(1.0), px(1.0)),
+                    ),
+                    scheme.control_text,
+                ));
+            }
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+    .into_any_element()
+}
+
+macro_rules! toggle_control {
+    ($name:ident, $field:ident, $setter:ident) => {
+        #[derive(IntoElement)]
+        pub struct $name {
+            id: ElementId,
+            label: String,
+            scheme: Scheme,
+            $field: bool,
+            disabled: bool,
+            on_click: Option<ClickHandler>,
+        }
+
+        impl $name {
+            pub fn new(id: impl Into<ElementId>, label: impl Into<String>, scheme: Scheme) -> Self {
+                Self {
+                    id: id.into(),
+                    label: label.into(),
+                    scheme,
+                    $field: false,
+                    disabled: false,
+                    on_click: None,
+                }
+            }
+            pub fn $setter(mut self, value: bool) -> Self {
+                self.$field = value;
+                self
+            }
+            pub fn disabled(mut self, disabled: bool) -> Self {
+                self.disabled = disabled;
+                self
+            }
+            pub fn on_click(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+                self.on_click = Some(Rc::new(f));
+                self
+            }
+        }
+    };
+}
+
+toggle_control!(CheckBox, checked, checked);
+toggle_control!(RadioButton, selected, selected);
+
+impl RenderOnce for CheckBox {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let scheme = self.scheme;
+        let focus = focus_handle(&self.id, window, cx);
+        let focused = focus.is_focused(window) && !self.disabled;
+        let on_click = self.on_click;
+        let disabled = self.disabled;
+        base_font(scheme)
+            .id(self.id)
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(metrics::CHECKBOX_GAP))
+            .py(px(2.0))
+            .when(!disabled, |d| {
+                d.track_focus(&focus.tab_index(0).tab_stop(true))
+                    .on_click(move |_, window, cx| {
+                        if let Some(f) = &on_click {
+                            f(window, cx);
+                        }
+                    })
+            })
+            .child(
+                div()
+                    .relative()
+                    .w(px(metrics::CHECKBOX_SIZE))
+                    .h(px(metrics::CHECKBOX_SIZE))
+                    .bg(scheme.window)
+                    .when(self.checked, |d| d.child(check_mark(scheme)))
+                    .child(bevel_overlay(BevelStyle::Sunken, scheme)),
+            )
+            .child(
+                div()
+                    .relative()
+                    .px(px(1.0))
+                    .child(Label::new(self.label, scheme).disabled(disabled))
+                    .when(focused, |d| {
+                        d.child(focus_rect_overlay(0.0, scheme.control_text))
+                    }),
+            )
+    }
+}
+
+impl RenderOnce for RadioButton {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let scheme = self.scheme;
+        let focus = focus_handle(&self.id, window, cx);
+        let focused = focus.is_focused(window) && !self.disabled;
+        let on_click = self.on_click;
+        let disabled = self.disabled;
+        base_font(scheme)
+            .id(self.id)
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(metrics::CHECKBOX_GAP))
+            .py(px(2.0))
+            .when(!disabled, |d| {
+                d.track_focus(&focus.tab_index(0).tab_stop(true))
+                    .on_click(move |_, window, cx| {
+                        if let Some(f) = &on_click {
+                            f(window, cx);
+                        }
+                    })
+            })
+            .child(
+                div()
+                    .w(px(metrics::RADIO_SIZE))
+                    .h(px(metrics::RADIO_SIZE))
+                    .rounded_full()
+                    .bg(scheme.window)
+                    .border_1()
+                    .border_color(scheme.control_dark)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(self.selected, |d| {
+                        d.child(
+                            div()
+                                .w(px(metrics::RADIO_DOT))
+                                .h(px(metrics::RADIO_DOT))
+                                .rounded_full()
+                                .bg(scheme.control_text),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .relative()
+                    .px(px(1.0))
+                    .child(Label::new(self.label, scheme).disabled(disabled))
+                    .when(focused, |d| {
+                        d.child(focus_rect_overlay(0.0, scheme.control_text))
+                    }),
+            )
+    }
+}
+
+// ---------------------------------------------------------------- GroupBox
+
+#[derive(IntoElement)]
+pub struct GroupBox {
+    label: String,
+    scheme: Scheme,
+    children: Vec<AnyElement>,
+}
+
+impl GroupBox {
+    pub fn new(label: impl Into<String>, scheme: Scheme) -> Self {
+        Self {
+            label: label.into(),
+            scheme,
+            children: Vec::new(),
+        }
+    }
+}
+
+impl ParentElement for GroupBox {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+impl RenderOnce for GroupBox {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let scheme = self.scheme;
+        base_font(scheme)
+            .relative()
+            .mt(px(7.0))
+            .bg(scheme.control)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .px(px(metrics::GROUPBOX_PADDING))
+                    .pt(px(metrics::GROUPBOX_PADDING + 4.0))
+                    .pb(px(metrics::GROUPBOX_PADDING))
+                    .children(self.children),
+            )
+            .child(bevel_overlay(BevelStyle::Etched, scheme))
+            .child(
+                div()
+                    .absolute()
+                    .top(px(-7.0))
+                    .left(px(metrics::GROUPBOX_LABEL_INSET))
+                    .bg(scheme.control)
+                    .px(px(2.0))
+                    .child(Label::new(self.label, scheme)),
+            )
+    }
+}
+
+// ---------------------------------------------------------------- TextBox
+
+#[derive(IntoElement)]
+pub struct TextBox {
+    state: Entity<InputState>,
+    scheme: Scheme,
+}
+
+impl TextBox {
+    pub fn new(state: Entity<InputState>, scheme: Scheme) -> Self {
+        Self { state, scheme }
+    }
+}
+
+impl RenderOnce for TextBox {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let scheme = self.scheme;
+        base_font(scheme)
+            .relative()
+            .h(px(metrics::TEXTBOX_HEIGHT))
+            .bg(scheme.window)
+            .text_color(scheme.window_text)
+            .px(px(metrics::TEXTBOX_PADDING_X))
+            .flex()
+            .items_center()
+            .child(div().flex_1().child(Input::new(&self.state)))
+            .child(bevel_overlay(BevelStyle::Sunken, scheme))
+    }
+}
+
+// ---------------------------------------------------------------- helpers
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Triangle {
+    Down,
+    Up,
+    Left,
+    Right,
+}
+
+pub fn triangle(kind: Triangle, scheme: Scheme) -> AnyElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let cx = bounds.origin.x + bounds.size.width / 2.0;
+            let cy = bounds.origin.y + bounds.size.height / 2.0;
+            // 7x4 pixel triangle (down/up) or 4x7 (left/right).
+            let rows: &[(f32, f32, f32)] = match kind {
+                Triangle::Down => &[
+                    (-3.0, -2.0, 7.0),
+                    (-2.0, -1.0, 5.0),
+                    (-1.0, 0.0, 3.0),
+                    (0.0, 1.0, 1.0),
+                ],
+                Triangle::Up => &[
+                    (0.0, -2.0, 1.0),
+                    (-1.0, -1.0, 3.0),
+                    (-2.0, 0.0, 5.0),
+                    (-3.0, 1.0, 7.0),
+                ],
+                Triangle::Right => &[
+                    (-2.0, -3.0, 1.0),
+                    (-1.0, -2.0, 1.0),
+                    (0.0, -1.0, 1.0),
+                    (1.0, 0.0, 1.0),
+                    (0.0, 1.0, 1.0),
+                    (-1.0, 2.0, 1.0),
+                    (-2.0, 3.0, 1.0),
+                ],
+                Triangle::Left => &[
+                    (1.0, -3.0, 1.0),
+                    (0.0, -2.0, 1.0),
+                    (-1.0, -1.0, 1.0),
+                    (-2.0, 0.0, 1.0),
+                    (-1.0, 1.0, 1.0),
+                    (0.0, 2.0, 1.0),
+                    (1.0, 3.0, 1.0),
+                ],
+            };
+            for (dx, dy, w) in rows {
+                window.paint_quad(fill(
+                    Bounds::new(point(cx + px(*dx), cy + px(*dy)), size(px(*w), px(1.0))),
+                    scheme.control_text,
+                ));
+            }
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+    .into_any_element()
+}
+
+// ---------------------------------------------------------------- ListBox
+
+#[derive(IntoElement)]
+pub struct ListBox {
+    id: ElementId,
+    scheme: Scheme,
+    items: Vec<String>,
+    selected: Option<usize>,
+    height: f32,
+    on_select: Option<SelectHandler>,
+}
+
+impl ListBox {
+    pub fn new(id: impl Into<ElementId>, scheme: Scheme) -> Self {
+        Self {
+            id: id.into(),
+            scheme,
+            items: Vec::new(),
+            selected: None,
+            height: 86.0,
+            on_select: None,
+        }
+    }
+    pub fn items(mut self, items: Vec<String>) -> Self {
+        self.items = items;
+        self
+    }
+    pub fn selected(mut self, selected: Option<usize>) -> Self {
+        self.selected = selected;
+        self
+    }
+    pub fn height(mut self, height: f32) -> Self {
+        self.height = height;
+        self
+    }
+    pub fn on_select(mut self, f: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
+        self.on_select = Some(Rc::new(f));
+        self
+    }
+}
+
+impl RenderOnce for ListBox {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let scheme = self.scheme;
+        let focus = focus_handle(&self.id, window, cx);
+        let focused = focus.is_focused(window);
+        let selected = self.selected;
+        let count = self.items.len();
+        let on_select = self.on_select;
+        let key_select = on_select.clone();
+        let rows: Vec<AnyElement> = self
+            .items
+            .into_iter()
+            .enumerate()
+            .map(|(i, item)| {
+                let is_sel = selected == Some(i);
+                let handler = on_select.clone();
+                div()
+                    .id((self.id.clone(), format!("item-{}", i)))
+                    .relative()
+                    .h(px(metrics::LIST_ITEM_HEIGHT))
+                    .px(px(4.0))
+                    .flex()
+                    .items_center()
+                    .when(is_sel, |d| d.bg(scheme.highlight))
+                    .on_click(move |_, window, cx| {
+                        if let Some(f) = &handler {
+                            f(i, window, cx);
+                        }
+                    })
+                    .child(Label::new(item, scheme).color(if is_sel {
+                        scheme.highlight_text
+                    } else {
+                        scheme.window_text
+                    }))
+                    .when(is_sel && focused, |d| {
+                        d.child(focus_rect_overlay(0.0, scheme.highlight_text))
+                    })
+                    .into_any_element()
+            })
+            .collect();
+        base_font(scheme)
+            .id(self.id)
+            .relative()
+            .h(px(self.height))
+            .bg(scheme.window)
+            .p(px(metrics::LIST_PADDING))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .track_focus(&focus.tab_index(0).tab_stop(true))
+            .on_key_down(move |event, window, cx| {
+                if count == 0 {
+                    return;
+                }
+                let cur = selected.unwrap_or(0);
+                let next = match event.keystroke.key.as_str() {
+                    "down" => Some((cur + 1).min(count - 1)),
+                    "up" => Some(cur.saturating_sub(1)),
+                    "home" => Some(0),
+                    "end" => Some(count - 1),
+                    _ => None,
+                };
+                if let (Some(i), Some(f)) = (next, &key_select) {
+                    f(i, window, cx);
+                }
+            })
+            .children(rows)
+            .child(bevel_overlay(BevelStyle::Sunken, scheme))
+    }
+}
+
+// ---------------------------------------------------------------- ComboBox
+
+#[derive(IntoElement)]
+pub struct ComboBox {
+    id: ElementId,
+    scheme: Scheme,
+    items: Vec<String>,
+    selected: usize,
+    width: f32,
+    on_select: Option<SelectHandler>,
+}
+
+impl ComboBox {
+    pub fn new(id: impl Into<ElementId>, scheme: Scheme) -> Self {
+        Self {
+            id: id.into(),
+            scheme,
+            items: Vec::new(),
+            selected: 0,
+            width: 160.0,
+            on_select: None,
+        }
+    }
+    pub fn items(mut self, items: Vec<String>) -> Self {
+        self.items = items;
+        self
+    }
+    pub fn selected(mut self, selected: usize) -> Self {
+        self.selected = selected;
+        self
+    }
+    pub fn width(mut self, width: f32) -> Self {
+        self.width = width;
+        self
+    }
+    pub fn on_select(mut self, f: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
+        self.on_select = Some(Rc::new(f));
+        self
+    }
+}
+
+impl RenderOnce for ComboBox {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let scheme = self.scheme;
+        let open_state = bool_state(&self.id, "open", window, cx);
+        let open = *open_state.read(cx);
+        let focus = focus_handle(&self.id, window, cx);
+        let current = self.items.get(self.selected).cloned().unwrap_or_default();
+        let on_select = self.on_select;
+        let toggle_state = open_state.clone();
+        let trigger = base_font(scheme)
+            .id((self.id.clone(), "trigger"))
+            .w(px(self.width))
+            .h(px(metrics::COMBO_HEIGHT))
+            .flex()
+            .flex_row()
+            .track_focus(&focus.tab_index(0).tab_stop(true))
+            .on_click(move |_, _, cx| {
+                let now = *toggle_state.read(cx);
+                set_bool(&toggle_state, !now, cx);
+            })
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .bg(scheme.window)
+                    .px(px(3.0))
+                    .flex()
+                    .items_center()
+                    .child(Label::new(current, scheme).color(scheme.window_text))
+                    .child(bevel_overlay(BevelStyle::Sunken, scheme)),
+            )
+            .child(
+                div()
+                    .relative()
+                    .w(px(metrics::COMBO_BUTTON_WIDTH))
+                    .h_full()
+                    .bg(scheme.control)
+                    .child(triangle(Triangle::Down, scheme))
+                    .child(bevel_overlay(BevelStyle::AltRaised, scheme)),
+            );
+        let mut popup = Popup::new((self.id.clone(), "popup"), trigger).anchor(Anchor::TopLeft);
+        if open {
+            // Classic combo dropdowns show a window of items with a
+            // scrollbar; 9 rows fit below the field in typical dialogs.
+            const VISIBLE: usize = 9;
+            let total = self.items.len();
+            let start = if total > VISIBLE {
+                self.selected.saturating_sub(4).min(total - VISIBLE)
+            } else {
+                0
+            };
+            let rows: Vec<AnyElement> = self
+                .items
+                .into_iter()
+                .enumerate()
+                .skip(start)
+                .take(VISIBLE)
+                .map(|(i, item)| {
+                    let is_sel = i == self.selected;
+                    let handler = on_select.clone();
+                    let close_state = open_state.clone();
+                    div()
+                        .id((self.id.clone(), format!("item-{i}")))
+                        .h(px(metrics::LIST_ITEM_HEIGHT))
+                        .px(px(4.0))
+                        .flex()
+                        .items_center()
+                        .when(is_sel, |d| d.bg(scheme.highlight))
+                        .hover(|s| s.bg(scheme.highlight))
+                        .on_click(move |_, window, cx| {
+                            set_bool(&close_state, false, cx);
+                            if let Some(f) = &handler {
+                                f(i, window, cx);
+                            }
+                        })
+                        .child(Label::new(item, scheme).color(if is_sel {
+                            scheme.highlight_text
+                        } else {
+                            scheme.window_text
+                        }))
+                        .into_any_element()
+                })
+                .collect();
+            let show_scrollbar = total > VISIBLE;
+            popup = popup.content(
+                base_font(scheme)
+                    .relative()
+                    .w(px(self.width))
+                    .bg(scheme.window)
+                    .p(px(metrics::LIST_PADDING))
+                    .flex()
+                    .flex_row()
+                    .child(div().flex_1().flex().flex_col().children(rows))
+                    .when(show_scrollbar, |d| {
+                        d.child(
+                            ScrollBar::new((self.id.clone(), "scroll"), scheme)
+                                .vertical(true)
+                                .value(if total > VISIBLE {
+                                    start as f32 / (total - VISIBLE) as f32
+                                } else {
+                                    0.0
+                                })
+                                .thumb_fraction(VISIBLE as f32 / total as f32),
+                        )
+                    })
+                    .child(bevel_overlay(BevelStyle::Sunken, scheme)),
+            );
+        }
+        popup
+    }
+}
+
+// ---------------------------------------------------------------- TabControl
+
+#[derive(IntoElement)]
+pub struct TabControl {
+    id: ElementId,
+    scheme: Scheme,
+    tabs: Vec<String>,
+    selected: usize,
+    on_select: Option<SelectHandler>,
+    children: Vec<AnyElement>,
+}
+
+impl TabControl {
+    pub fn new(id: impl Into<ElementId>, scheme: Scheme) -> Self {
+        Self {
+            id: id.into(),
+            scheme,
+            tabs: Vec::new(),
+            selected: 0,
+            on_select: None,
+            children: Vec::new(),
+        }
+    }
+    pub fn tabs(mut self, tabs: Vec<String>) -> Self {
+        self.tabs = tabs;
+        self
+    }
+    pub fn selected(mut self, selected: usize) -> Self {
+        self.selected = selected;
+        self
+    }
+    pub fn on_select(mut self, f: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
+        self.on_select = Some(Rc::new(f));
+        self
+    }
+}
+
+impl ParentElement for TabControl {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+fn tab_edges(scheme: Scheme, selected: bool) -> AnyElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let x = bounds.origin.x;
+            let y = bounds.origin.y;
+            let w = bounds.size.width;
+            let h = bounds.size.height;
+            // Top: white, with 2px corner cuts. Left: white. Right:
+            // dark_dark outer, dark inner. Bottom: none (page covers).
+            window.paint_quad(fill(
+                Bounds::new(point(x + px(2.0), y), size(w - px(4.0), px(1.0))),
+                scheme.control_light_light,
+            ));
+            window.paint_quad(fill(
+                Bounds::new(point(x + px(1.0), y + px(1.0)), size(w - px(2.0), px(1.0))),
+                scheme.control_light,
+            ));
+            window.paint_quad(fill(
+                Bounds::new(point(x, y + px(2.0)), size(px(1.0), h - px(2.0))),
+                scheme.control_light_light,
+            ));
+            window.paint_quad(fill(
+                Bounds::new(point(x + px(1.0), y + px(2.0)), size(px(1.0), h - px(2.0))),
+                scheme.control_light,
+            ));
+            window.paint_quad(fill(
+                Bounds::new(
+                    point(x + w - px(1.0), y + px(2.0)),
+                    size(px(1.0), h - px(2.0)),
+                ),
+                scheme.control_dark_dark,
+            ));
+            window.paint_quad(fill(
+                Bounds::new(
+                    point(x + w - px(2.0), y + px(2.0)),
+                    size(px(1.0), h - px(2.0)),
+                ),
+                scheme.control_dark,
+            ));
+            if !selected {
+                window.paint_quad(fill(
+                    Bounds::new(point(x, y + h - px(1.0)), size(w, px(1.0))),
+                    scheme.control_dark_dark,
+                ));
+            }
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+    .into_any_element()
+}
+
+impl RenderOnce for TabControl {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let scheme = self.scheme;
+        let on_select = self.on_select;
+        let tabs: Vec<AnyElement> = self
+            .tabs
+            .into_iter()
+            .enumerate()
+            .map(|(i, label)| {
+                let is_sel = i == self.selected;
+                let handler = on_select.clone();
+                div()
+                    .id((self.id.clone(), format!("item-{}", i)))
+                    .relative()
+                    .h(px(metrics::TAB_HEIGHT
+                        + if is_sel {
+                            metrics::TAB_SELECTED_EXTRA_HEIGHT
+                        } else {
+                            0.0
+                        }))
+                    .px(px(metrics::TAB_PADDING_X + if is_sel { 2.0 } else { 0.0 }))
+                    .bg(scheme.control)
+                    .flex()
+                    .items_center()
+                    .when(!is_sel, |d| d.mt(px(metrics::TAB_SELECTED_EXTRA_HEIGHT)))
+                    .on_click(move |_, window, cx| {
+                        if let Some(f) = &handler {
+                            f(i, window, cx);
+                        }
+                    })
+                    .child(Label::new(label, scheme))
+                    .when(is_sel, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .bottom(px(-2.0))
+                                .left(px(2.0))
+                                .right(px(2.0))
+                                .h(px(2.0))
+                                .bg(scheme.control),
+                        )
+                    })
+                    .child(tab_edges(scheme, is_sel))
+                    .into_any_element()
+            })
+            .collect();
+        base_font(scheme)
+            .flex()
+            .flex_col()
+            .child(gpui_kit::deferred(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_end()
+                    .pl(px(2.0))
+                    .gap(px(1.0))
+                    .children(tabs),
+            ))
+            .child(
+                div()
+                    .relative()
+                    .mt(px(-2.0))
+                    .bg(scheme.control)
+                    .p(px(10.0))
+                    .children(self.children)
+                    .child(bevel_overlay(BevelStyle::TabPage, scheme)),
+            )
+    }
+}
+
+// ---------------------------------------------------------------- ProgressBar
+
+#[derive(IntoElement)]
+pub struct ProgressBar {
+    scheme: Scheme,
+    value: f32,
+}
+
+impl ProgressBar {
+    pub fn new(scheme: Scheme) -> Self {
+        Self { scheme, value: 0.0 }
+    }
+    pub fn value(mut self, value: f32) -> Self {
+        self.value = value.clamp(0.0, 1.0);
+        self
+    }
+}
+
+impl RenderOnce for ProgressBar {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let scheme = self.scheme;
+        let value = self.value;
+        div()
+            .relative()
+            .h(px(metrics::PROGRESS_HEIGHT))
+            .bg(scheme.control)
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, _| {
+                        let inset = 2.0;
+                        let inner_w = f32::from(bounds.size.width) - inset * 2.0;
+                        let inner_h = f32::from(bounds.size.height) - inset * 2.0;
+                        let pitch = metrics::PROGRESS_BLOCK_WIDTH + metrics::PROGRESS_BLOCK_GAP;
+                        let max_blocks = ((inner_w + metrics::PROGRESS_BLOCK_GAP) / pitch)
+                            .floor()
+                            .max(0.0) as usize;
+                        let filled = (value * max_blocks as f32).floor() as usize;
+                        for i in 0..filled.min(max_blocks) {
+                            window.paint_quad(fill(
+                                Bounds::new(
+                                    point(
+                                        bounds.origin.x + px(inset + i as f32 * pitch),
+                                        bounds.origin.y + px(inset),
+                                    ),
+                                    size(px(metrics::PROGRESS_BLOCK_WIDTH), px(inner_h)),
+                                ),
+                                scheme.highlight,
+                            ));
+                        }
+                    },
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            )
+            .child(bevel_overlay(BevelStyle::Sunken, scheme))
+    }
+}
+
+// ---------------------------------------------------------------- StatusBar
+
+#[derive(IntoElement)]
+pub struct StatusBar {
+    scheme: Scheme,
+    panels: Vec<(String, Option<f32>)>,
+}
+
+impl StatusBar {
+    pub fn new(scheme: Scheme) -> Self {
+        Self {
+            scheme,
+            panels: Vec::new(),
+        }
+    }
+    pub fn panel(mut self, text: impl Into<String>, width: Option<f32>) -> Self {
+        self.panels.push((text.into(), width));
+        self
+    }
+}
+
+impl RenderOnce for StatusBar {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let scheme = self.scheme;
+        base_font(scheme)
+            .flex()
+            .flex_row()
+            .gap(px(metrics::STATUS_PANEL_GAP))
+            .children(self.panels.into_iter().map(|(text, width)| {
+                div()
+                    .relative()
+                    .h(px(metrics::STATUS_PANEL_HEIGHT))
+                    .px(px(metrics::STATUS_PANEL_PADDING_X))
+                    .flex()
+                    .items_center()
+                    .overflow_hidden()
+                    .when_some(width, |d, w| d.w(px(w)))
+                    .when(width.is_none(), |d| d.flex_1())
+                    .child(Label::new(text, scheme))
+                    .child(bevel_overlay(BevelStyle::Etched, scheme))
+                    .into_any_element()
+            }))
+    }
+}
+
+// ---------------------------------------------------------------- ToolBar
+
+#[derive(IntoElement)]
+pub struct ToolBar {
+    scheme: Scheme,
+    children: Vec<AnyElement>,
+}
+
+impl ToolBar {
+    pub fn new(scheme: Scheme) -> Self {
+        Self {
+            scheme,
+            children: Vec::new(),
+        }
+    }
+}
+
+impl ParentElement for ToolBar {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+impl RenderOnce for ToolBar {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let scheme = self.scheme;
+        base_font(scheme)
+            .relative()
+            .bg(scheme.control)
+            .p(px(metrics::TOOLBAR_PADDING))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(1.0))
+            .children(self.children)
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, _| {
+                        window.paint_quad(fill(
+                            Bounds::new(bounds.origin, size(bounds.size.width, px(1.0))),
+                            scheme.control_light_light,
+                        ));
+                    },
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .w_full()
+                .h(px(1.0)),
+            )
+    }
+}
+
+#[derive(IntoElement)]
+pub struct ToolButton {
+    id: ElementId,
+    label: String,
+    scheme: Scheme,
+    toggled: bool,
+    disabled: bool,
+    on_click: Option<ClickHandler>,
+}
+
+impl ToolButton {
+    pub fn new(id: impl Into<ElementId>, label: impl Into<String>, scheme: Scheme) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            scheme,
+            toggled: false,
+            disabled: false,
+            on_click: None,
+        }
+    }
+    pub fn toggled(mut self, toggled: bool) -> Self {
+        self.toggled = toggled;
+        self
+    }
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+    pub fn on_click(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Rc::new(f));
+        self
+    }
+}
+
+impl RenderOnce for ToolButton {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let scheme = self.scheme;
+        let hover_state = bool_state(&self.id, "hover", window, cx);
+        let pressed_state = bool_state(&self.id, "pressed", window, cx);
+        let hovered = *hover_state.read(cx);
+        let pressed = (*pressed_state.read(cx) || self.toggled) && !self.disabled;
+        let on_click = self.on_click;
+        let disabled = self.disabled;
+        let hover_set = hover_state.clone();
+        let down_state = pressed_state.clone();
+        let up_state = pressed_state.clone();
+        base_font(scheme)
+            .id(self.id)
+            .relative()
+            .h(px(metrics::TOOLBAR_BUTTON_HEIGHT))
+            .px(px(metrics::TOOLBAR_BUTTON_PADDING_X))
+            .bg(scheme.control)
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(!disabled, |d| {
+                d.on_hover(move |hovered, _, cx| set_bool(&hover_set, *hovered, cx))
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        set_bool(&down_state, true, cx)
+                    })
+                    .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+                        set_bool(&up_state, false, cx)
+                    })
+                    .on_click(move |_, window, cx| {
+                        if let Some(f) = &on_click {
+                            f(window, cx);
+                        }
+                    })
+            })
+            .child(
+                div()
+                    .when(pressed, |d| {
+                        d.pl(px(metrics::PRESSED_OFFSET))
+                            .pt(px(metrics::PRESSED_OFFSET))
+                    })
+                    .child(Label::new(self.label, scheme).disabled(disabled)),
+            )
+            .when(pressed, |d| {
+                d.child(bevel_overlay(BevelStyle::ThinPressed, scheme))
+            })
+            .when(hovered && !pressed && !disabled, |d| {
+                d.child(bevel_overlay(BevelStyle::ThinRaised, scheme))
+            })
+    }
+}
+
+// ---------------------------------------------------------------- ScrollBar
+
+#[derive(IntoElement)]
+pub struct ScrollBar {
+    id: ElementId,
+    scheme: Scheme,
+    vertical: bool,
+    value: f32,
+    thumb_fraction: f32,
+    on_change: Option<ChangeHandler>,
+}
+
+impl ScrollBar {
+    pub fn new(id: impl Into<ElementId>, scheme: Scheme) -> Self {
+        Self {
+            id: id.into(),
+            scheme,
+            vertical: true,
+            value: 0.0,
+            thumb_fraction: 0.3,
+            on_change: None,
+        }
+    }
+    pub fn vertical(mut self, vertical: bool) -> Self {
+        self.vertical = vertical;
+        self
+    }
+    pub fn value(mut self, value: f32) -> Self {
+        self.value = value.clamp(0.0, 1.0);
+        self
+    }
+    pub fn thumb_fraction(mut self, fraction: f32) -> Self {
+        self.thumb_fraction = fraction.clamp(0.05, 1.0);
+        self
+    }
+    pub fn on_change(mut self, f: impl Fn(f32, &mut Window, &mut App) + 'static) -> Self {
+        self.on_change = Some(Rc::new(f));
+        self
+    }
+}
+
+impl RenderOnce for ScrollBar {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let scheme = self.scheme;
+        let vertical = self.vertical;
+        let value = self.value;
+        let fraction = self.thumb_fraction;
+        // Track bounds captured during prepaint for drag math.
+        let bounds_state =
+            window.use_keyed_state((self.id.clone(), "bounds"), cx, |_, _| Bounds::default());
+        let dragging = bool_state(&self.id, "dragging", window, cx);
+        let on_change = self.on_change;
+
+        let arrow = |id: (ElementId, &'static str), kind: Triangle, delta: f32| {
+            let handler = on_change.clone();
+            div()
+                .id(id)
+                .relative()
+                .w(px(metrics::SCROLLBAR_SIZE))
+                .h(px(metrics::SCROLLBAR_SIZE))
+                .flex_none()
+                .bg(scheme.control)
+                .on_click(move |_, window, cx| {
+                    if let Some(f) = &handler {
+                        f((value + delta).clamp(0.0, 1.0), window, cx);
+                    }
+                })
+                .child(triangle(kind, scheme))
+                .child(bevel_overlay(BevelStyle::AltRaised, scheme))
+        };
+
+        let track_bounds = bounds_state.clone();
+        let down_bounds = bounds_state.clone();
+        let drag_state = dragging.clone();
+        let move_state = dragging.clone();
+        let up_state = dragging.clone();
+        let track_change = on_change.clone();
+        let thumb_change = on_change.clone();
+        let track = div()
+            .id((self.id.clone(), "track"))
+            .relative()
+            .flex_1()
+            .bg(scheme.window)
+            .bg(gpui_kit::checkerboard(scheme.control, 1.0))
+            .child(
+                canvas(
+                    move |bounds, _, cx| {
+                        track_bounds.update(cx, |b, _| *b = bounds);
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            )
+            .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                // Page toward the click if it lands outside the thumb.
+                let bounds = *down_bounds.read(cx);
+                let (pos, start, len) = if vertical {
+                    (
+                        f32::from(event.position.y),
+                        f32::from(bounds.origin.y),
+                        f32::from(bounds.size.height),
+                    )
+                } else {
+                    (
+                        f32::from(event.position.x),
+                        f32::from(bounds.origin.x),
+                        f32::from(bounds.size.width),
+                    )
+                };
+                if len <= 0.0 {
+                    return;
+                }
+                let rel = (pos - start) / len;
+                let thumb_start = value * (1.0 - fraction);
+                if rel < thumb_start || rel > thumb_start + fraction {
+                    let delta = if rel < thumb_start {
+                        -fraction
+                    } else {
+                        fraction
+                    };
+                    if let Some(f) = &track_change {
+                        f((value + delta).clamp(0.0, 1.0), window, cx);
+                    }
+                }
+            })
+            .child(
+                div()
+                    .id((self.id.clone(), "thumb"))
+                    .absolute()
+                    .bg(scheme.control)
+                    .when(vertical, |d| {
+                        d.left_0()
+                            .w_full()
+                            .top(relative(value * (1.0 - fraction)))
+                            .h(relative(fraction))
+                            .min_h(px(metrics::SCROLLBAR_SIZE))
+                    })
+                    .when(!vertical, |d| {
+                        d.top_0()
+                            .h_full()
+                            .left(relative(value * (1.0 - fraction)))
+                            .w(relative(fraction))
+                            .min_w(px(metrics::SCROLLBAR_SIZE))
+                    })
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        set_bool(&drag_state, true, cx);
+                        cx.stop_propagation();
+                    })
+                    .on_mouse_move(move |event, window, cx| {
+                        if !*move_state.read(cx) {
+                            return;
+                        }
+                        let bounds = *bounds_state.read(cx);
+                        let (pos, start, len) = if vertical {
+                            (
+                                f32::from(event.position.y),
+                                f32::from(bounds.origin.y),
+                                f32::from(bounds.size.height),
+                            )
+                        } else {
+                            (
+                                f32::from(event.position.x),
+                                f32::from(bounds.origin.x),
+                                f32::from(bounds.size.width),
+                            )
+                        };
+                        if len <= 0.0 || fraction >= 1.0 {
+                            return;
+                        }
+                        let rel = ((pos - start) / len - fraction / 2.0) / (1.0 - fraction);
+                        if let Some(f) = &thumb_change {
+                            f(rel.clamp(0.0, 1.0), window, cx);
+                        }
+                    })
+                    .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+                        set_bool(&up_state, false, cx);
+                    })
+                    .child(bevel_overlay(BevelStyle::Raised, scheme)),
+            );
+
+        let (first, second) = if vertical {
+            (Triangle::Up, Triangle::Down)
+        } else {
+            (Triangle::Left, Triangle::Right)
+        };
+        base_font(scheme)
+            .id(self.id.clone())
+            .flex()
+            .when(vertical, |d| d.flex_col().w(px(metrics::SCROLLBAR_SIZE)))
+            .when(!vertical, |d| d.flex_row().h(px(metrics::SCROLLBAR_SIZE)))
+            .child(arrow((self.id.clone(), "a1"), first, -0.1))
+            .child(track)
+            .child(arrow((self.id, "a2"), second, 0.1))
+    }
+}
+
+// ---------------------------------------------------------------- MessageBox
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum MessageBoxIcon {
+    Information,
+    Warning,
+    Error,
+    Question,
+}
+
+#[derive(IntoElement)]
+pub struct MessageBox {
+    id: ElementId,
+    title: String,
+    message: String,
+    scheme: Scheme,
+    icon: MessageBoxIcon,
+    buttons: Vec<String>,
+    on_button: Option<SelectHandler>,
+}
+
+impl MessageBox {
+    pub fn new(
+        id: impl Into<ElementId>,
+        title: impl Into<String>,
+        message: impl Into<String>,
+        scheme: Scheme,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            message: message.into(),
+            scheme,
+            icon: MessageBoxIcon::Information,
+            buttons: vec!["OK".to_string()],
+            on_button: None,
+        }
+    }
+    pub fn icon(mut self, icon: MessageBoxIcon) -> Self {
+        self.icon = icon;
+        self
+    }
+    pub fn buttons(mut self, buttons: Vec<String>) -> Self {
+        self.buttons = buttons;
+        self
+    }
+    pub fn on_button(mut self, f: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
+        self.on_button = Some(Rc::new(f));
+        self
+    }
+}
+
+fn message_icon(icon: MessageBoxIcon, scheme: Scheme) -> AnyElement {
+    // 32x32 pixel icon drawn with quads: circle + glyph, own artwork.
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let (bg, glyph) = match icon {
+                MessageBoxIcon::Information => (crate::theme::Rgb(0x0000a8), "i"),
+                MessageBoxIcon::Warning => (crate::theme::Rgb(0xffff00), "!"),
+                MessageBoxIcon::Error => (crate::theme::Rgb(0xa80000), "x"),
+                MessageBoxIcon::Question => (crate::theme::Rgb(0x0000a8), "?"),
+            };
+            let _ = glyph;
+            // Disc approximated by stacked rows.
+            let rows: &[(f32, f32, f32)] = &[
+                (10.0, 1.0, 12.0),
+                (6.0, 3.0, 20.0),
+                (4.0, 5.0, 24.0),
+                (2.0, 8.0, 28.0),
+                (1.0, 12.0, 30.0),
+                (1.0, 20.0, 30.0),
+                (2.0, 24.0, 28.0),
+                (4.0, 27.0, 24.0),
+                (6.0, 29.0, 20.0),
+                (10.0, 31.0, 12.0),
+            ];
+            for (x, y, w) in rows {
+                let h: f32 = if *y == 12.0 || *y == 20.0 { 8.0 } else { 2.0 };
+                window.paint_quad(fill(
+                    Bounds::new(
+                        point(bounds.origin.x + px(*x), bounds.origin.y + px(*y)),
+                        size(px(*w), px(h.min(32.0f32 - *y))),
+                    ),
+                    bg,
+                ));
+            }
+            let _ = scheme;
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+    .into_any_element()
+}
+
+impl RenderOnce for MessageBox {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let scheme = self.scheme;
+        let on_button = self.on_button;
+        let glyph = match self.icon {
+            MessageBoxIcon::Information => "i",
+            MessageBoxIcon::Warning => "!",
+            MessageBoxIcon::Error => "×",
+            MessageBoxIcon::Question => "?",
+        };
+        crate::window_frame::ClassicWindow::new(self.title, scheme)
+            .child(
+                div()
+                    .p(px(12.0))
+                    .flex()
+                    .flex_row()
+                    .gap(px(14.0))
+                    .child(
+                        div()
+                            .relative()
+                            .w(px(32.0))
+                            .h(px(32.0))
+                            .flex_none()
+                            .child(message_icon(self.icon, scheme))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .size_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(20.0))
+                                    .font_weight(gpui_kit::FontWeight::BOLD)
+                                    .text_color(if self.icon == MessageBoxIcon::Warning {
+                                        scheme.control_text
+                                    } else {
+                                        scheme.highlight_text
+                                    })
+                                    .child(glyph),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .pt(px(6.0))
+                            .child(Label::new(self.message, scheme)),
+                    ),
+            )
+            .child(
+                div()
+                    .pb(px(12.0))
+                    .flex()
+                    .flex_row()
+                    .justify_center()
+                    .gap(px(metrics::DIALOG_BUTTON_GAP))
+                    .children(self.buttons.into_iter().enumerate().map(|(i, label)| {
+                        let handler = on_button.clone();
+                        Button::new((self.id.clone(), format!("item-{}", i)), label, scheme)
+                            .default(i == 0)
+                            .on_click(move |window, cx| {
+                                if let Some(f) = &handler {
+                                    f(i, window, cx);
+                                }
+                            })
+                            .into_any_element()
+                    })),
+            )
+    }
+}

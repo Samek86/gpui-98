@@ -1,0 +1,23 @@
+[package]
+name = "gpui-98"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "A Windows 98 UI kit for GPUI: pixel bevels, classic controls, and color schemes for Rust desktop apps."
+repository = "https://github.com/Samek86/gpui-98"
+keywords = ["gpui", "gui", "windows-98", "retro", "desktop"]
+categories = ["gui"]
+
+[dependencies]
+# gpui-base primitives + GPUI itself, without the styled gpui-component
+# layer or its assets: gpui-98 owns the whole presentation.
+gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "x11"] }
+
+[profile.release]
+strip = "symbols"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = "warn"

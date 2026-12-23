@@ -1,0 +1,91 @@
+# Metrics table
+
+All values are logical pixels at 96 DPI (100%). Code constants live in
+`src/metrics.rs` only. Sources: [CA] Classic.Avalonia .axaml values,
+[WPF] WPF Classic theme, [98] 98.css, [W32] Win32 system metrics
+(SM_CX* / NONCLIENTMETRICS defaults), [guess] unverified estimate to be
+replaced by measurement.
+
+Scaling rule: integer UI scale only (1x/2x/3x). Non-integer display
+scaling rounds down, so 1px bevel lines are never blurred.
+
+## Global
+
+| Item | px | Source |
+|---|---|---|
+| Font size (normal / small / large) | 11 / 9 / 13 | [CA] FontSizeNormal etc. |
+| Bevel thickness (raised/sunken) | 2 (1+1) | [WPF] ClassicBorderDecorator |
+| Bevel thickness (thin/etched) | 1 | [WPF] |
+| Focus dotted rect inset (button) | 4 | [98] outline-offset -4px |
+| Focus dot pitch | 2 (1px dot + 1px gap) | [W32] |
+| Field row gap | 6 | [98] .field-row margin |
+| Dialog padding | 10 | [guess] |
+
+## Window
+
+| Item | px | Source |
+|---|---|---|
+| Caption height | 18 | [CA] WindowCaptionHeight, [W32] SM_CYCAPTION=18+frame |
+| Window frame (sizing border) | 3 | [98] .window padding 3px, [W32] SM_CXSIZEFRAME=3 |
+| Title text left inset | 3 | [98] title-bar padding 3px 2px 3px 3px |
+| Caption button | 16x14 | [W32] SM_CXSIZE=18 incl. spacing; button glyph area [guess] |
+| Caption button group gap | 2 | [W32] |
+| Menu bar height | 18 | [CA] MenuBarHeight |
+| Menu item padding x | 16 (check column) | [CA] MenuItem check width 16 |
+| Menu item height | 18 | [guess] from 11px font + padding |
+
+## Controls
+
+| Item | px | Source |
+|---|---|---|
+| Button min width / height | 75 / 23 | [98] |
+| Button padding x | 12 | [98] |
+| Button pressed content offset | 1 | [W32] |
+| CheckBox box | 13x13 | [W32]/[98]; [CA] check glyph 7x7 |
+| CheckBox label gap | 5 | [guess] |
+| RadioButton circle | 12, dot 4 | [CA] 13 box, 4 dot |
+| TextBox height | 21 | [98] input height |
+| TextBox padding x | 3 | [98] |
+| ComboBox height / button width | 21 / 16 | [98], [CA] scrollbar width |
+| ListBox item height | 15 | [guess] 11px font + 2+2 |
+| ListBox padding | 2 | [98] tree-view padding 6 is for tree |
+| Tab height / padding x | 21 / 10 | [guess]; [CA] TabItem margin 4,4,4,2 |
+| Selected tab extra height | 2 | [W32] property sheet |
+| GroupBox padding | 10 | [guess] |
+| GroupBox label inset | 8 | [guess] |
+| ToolBar button height / padding x | 22 / 6 | [guess]; [CA] ToolBar 16/24 icons |
+| ToolBar padding | 2 | [guess] |
+| StatusBar panel height / padding x / gap | 18 / 5 / 2 | [98] status-bar-field padding 2px 3px (approx) |
+| ProgressBar height | 16 | [guess] |
+| Progress block width / gap | 10 / 2 | [98] segmented blocks |
+| ScrollBar width / button height | 16 / 16 | [CA] SystemParameters |
+| ScrollBar thumb min | 16 | [CA] |
+
+## Verification
+
+Gallery captures at 100% are measured by `scripts/measure.py` (pixel
+color sampling along scan lines) and compared against this table.
+Deviations are listed in the capture report, not eyeballed.
+
+### Measured 2026-12-24 (captures/gallery.png, 760x470, Linux Xvfb 100%)
+
+- Desktop `#008080`, face `#c0c0c0`, list selection `#000080`: exact.
+- Window frame bevel order measured at top-left corner:
+  `#ffffff` (outer) -> `#dfdfdf` (inner) -> `#c0c0c0` padding.
+- Caption band 18px (y27..44), gradient `#000080` at left edge to
+  `#0e6ec9` near right (target `#1084d0` at the very edge).
+- Menu bar 18px, tab page/list/combo/progress bands match the table
+  (list item 15, combo 21, progress 16 measured on scan lines).
+- Interaction captures: `gallery-menu.png` (dropdown + OK counter),
+  `gallery-combo.png` (9-row dropdown + scrollbar),
+  `gallery-standard.png` (scheme switch recolors whole scene).
+
+Known deviations from the approved mockup:
+
+- ToolBar buttons are flat until hover (authentic Win98 Explorer
+  behavior); the mockup drew them raised.
+- ComboBox shows the scheme name ("Classic"), not "Windows 98",
+  because it is the scheme switcher.
+- No window icon or Start flag (Microsoft artwork is not copied).
+- Linux capture font is the Noto/DejaVu fallback, not Tahoma /
+  MS UI Gothic; font identity is unverified on Linux (see font.md).
