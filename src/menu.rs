@@ -1,14 +1,23 @@
 //! Menu bar with dropdown menus.
+//!
+//! Win98 menu behaviour: Esc closes and returns focus, an outside click
+//! closes and is consumed (the control below is not pressed), hovering
+//! another title switches menus, arrow keys move the highlight, Enter
+//! chooses, Alt+access-key opens a menu, and a plain access key chooses
+//! an item while a menu is open.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui_kit::base::Popup;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Anchor, AnyElement, App, ElementId, Entity, IntoElement, RenderOnce, Styled, Window, div, px,
+    Anchor, AnyElement, App, ElementId, Entity, FocusHandle, IntoElement, RenderOnce, Styled,
+    Subscription, Window, div, px,
 };
 use gpui_kit::{InteractiveElement as _, ParentElement as _, StatefulInteractiveElement as _};
 
+use crate::access_key;
 use crate::bevel::{BevelStyle, bevel_overlay};
 use crate::label::Label;
 use crate::metrics;
@@ -49,6 +58,9 @@ impl MenuItem {
     pub fn checked(mut self, checked: bool) -> Self {
         self.checked = checked;
         self
+    }
+    fn selectable(&self) -> bool {
+        !self.separator && !self.disabled
     }
 }
 
@@ -96,21 +108,265 @@ impl MenuBar {
     }
 }
 
-fn set_open(state: &Entity<Option<usize>>, value: Option<usize>, cx: &mut App) {
-    state.update(cx, |v, cx| {
-        if *v != value {
-            *v = value;
-            cx.notify();
+#[derive(Default)]
+struct MenuBarState {
+    open: Option<usize>,
+    highlight: Option<usize>,
+    return_focus: Option<FocusHandle>,
+}
+
+/// Latest menus + handler, shared with the keystroke interceptor (which is
+/// registered once but must see current data, e.g. check marks).
+#[derive(Default)]
+struct MenuBarData {
+    menus: Vec<Menu>,
+    on_select: Option<MenuSelectHandler>,
+}
+
+fn first_selectable(items: &[MenuItem]) -> Option<usize> {
+    items.iter().position(|i| i.selectable())
+}
+
+fn last_selectable(items: &[MenuItem]) -> Option<usize> {
+    items.iter().rposition(|i| i.selectable())
+}
+
+/// Next selectable index from `current` moving `dir` (+1/-1), wrapping and
+/// skipping separators and disabled items.
+fn step_selectable(items: &[MenuItem], current: Option<usize>, dir: isize) -> Option<usize> {
+    if items.is_empty() {
+        return None;
+    }
+    let Some(start) = current else {
+        return if dir >= 0 {
+            first_selectable(items)
+        } else {
+            last_selectable(items)
+        };
+    };
+    let n = items.len() as isize;
+    let mut i = start as isize;
+    for _ in 0..items.len() {
+        i = (i + dir).rem_euclid(n);
+        if items[i as usize].selectable() {
+            return Some(i as usize);
         }
+    }
+    None
+}
+
+fn open_menu(
+    state: &Entity<MenuBarState>,
+    focus: &FocusHandle,
+    menu: usize,
+    highlight: Option<usize>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let previous = window.focused(cx);
+    state.update(cx, |s, cx| {
+        if s.open.is_none() {
+            // Remember where focus returns on Esc / selection. If the menu
+            // bar itself already has focus, keep the older target.
+            if let Some(prev) = previous
+                && prev != *focus
+            {
+                s.return_focus = Some(prev);
+            }
+        }
+        s.open = Some(menu);
+        s.highlight = highlight;
+        cx.notify();
     });
+    focus.focus(window, cx);
+}
+
+fn close_menu(state: &Entity<MenuBarState>, window: &mut Window, cx: &mut App) {
+    let return_focus = state.update(cx, |s, cx| {
+        s.open = None;
+        s.highlight = None;
+        cx.notify();
+        s.return_focus.take()
+    });
+    if let Some(handle) = return_focus {
+        handle.focus(window, cx);
+    }
+}
+
+fn choose(
+    state: &Entity<MenuBarState>,
+    data: &Rc<RefCell<MenuBarData>>,
+    menu: usize,
+    item: usize,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let (id, handler) = {
+        let data = data.borrow();
+        let Some(entry) = data.menus.get(menu).and_then(|m| m.items.get(item)) else {
+            return;
+        };
+        if !entry.selectable() {
+            return;
+        }
+        (entry.id.clone(), data.on_select.clone())
+    };
+    close_menu(state, window, cx);
+    if let Some(f) = handler {
+        f(id, window, cx);
+    }
+}
+
+/// Handle a keystroke for the menu bar. Returns true when consumed.
+/// `alt` distinguishes Alt+access-key (opens) from a plain access key
+/// (chooses while open).
+#[allow(clippy::too_many_arguments)]
+fn handle_key(
+    state: &Entity<MenuBarState>,
+    data: &Rc<RefCell<MenuBarData>>,
+    focus: &FocusHandle,
+    key: &str,
+    alt: bool,
+    control: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    if control {
+        return false;
+    }
+    let (open, highlight) = {
+        let s = state.read(cx);
+        (s.open, s.highlight)
+    };
+    if alt {
+        // Alt+access-key opens (or closes, if that menu is already open).
+        let Some(ch) = key.chars().next().filter(|_| key.chars().count() == 1) else {
+            return false;
+        };
+        let ch = ch.to_lowercase().next().unwrap_or(ch);
+        let found = data
+            .borrow()
+            .menus
+            .iter()
+            .position(|m| access_key::parse(&m.label).key == Some(ch));
+        let Some(mi) = found else {
+            return false;
+        };
+        if open == Some(mi) {
+            close_menu(state, window, cx);
+        } else {
+            let first = first_selectable(&data.borrow().menus[mi].items);
+            open_menu(state, focus, mi, first, window, cx);
+        }
+        return true;
+    }
+    let Some(mi) = open else {
+        return false;
+    };
+    let menu_count = data.borrow().menus.len();
+    match key {
+        "escape" => {
+            close_menu(state, window, cx);
+            true
+        }
+        "down" | "up" => {
+            let dir = if key == "down" { 1 } else { -1 };
+            let next = step_selectable(&data.borrow().menus[mi].items, highlight, dir);
+            state.update(cx, |s, cx| {
+                s.highlight = next;
+                cx.notify();
+            });
+            true
+        }
+        "left" | "right" => {
+            if menu_count == 0 {
+                return true;
+            }
+            let dir: isize = if key == "right" { 1 } else { -1 };
+            let next = (mi as isize + dir).rem_euclid(menu_count as isize) as usize;
+            let first = first_selectable(&data.borrow().menus[next].items);
+            open_menu(state, focus, next, first, window, cx);
+            true
+        }
+        "enter" => {
+            if let Some(ii) = highlight {
+                choose(state, data, mi, ii, window, cx);
+            } else {
+                close_menu(state, window, cx);
+            }
+            true
+        }
+        _ => {
+            // Plain access key chooses the item immediately.
+            let Some(ch) = key.chars().next().filter(|_| key.chars().count() == 1) else {
+                return false;
+            };
+            let ch = ch.to_lowercase().next().unwrap_or(ch);
+            let found = data.borrow().menus[mi]
+                .items
+                .iter()
+                .position(|i| i.selectable() && access_key::parse(&i.label).key == Some(ch));
+            match found {
+                Some(ii) => {
+                    choose(state, data, mi, ii, window, cx);
+                    true
+                }
+                None => false,
+            }
+        }
+    }
 }
 
 impl RenderOnce for MenuBar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = self.scheme;
-        let open_state =
-            window.use_keyed_state((self.id.clone(), "open"), cx, |_, _| None::<usize>);
-        let open = *open_state.read(cx);
+        let state = window.use_keyed_state((self.id.clone(), "state"), cx, |_, _| {
+            MenuBarState::default()
+        });
+        let focus = window
+            .use_keyed_state((self.id.clone(), "focus"), cx, |_, cx| cx.focus_handle())
+            .read(cx)
+            .clone();
+        let data: Rc<RefCell<MenuBarData>> = window
+            .use_keyed_state((self.id.clone(), "data"), cx, |_, _| {
+                Rc::new(RefCell::new(MenuBarData::default()))
+            })
+            .read(cx)
+            .clone();
+        {
+            let mut d = data.borrow_mut();
+            d.menus = self.menus.clone();
+            d.on_select = self.on_select.clone();
+        }
+        // Register the Alt+access-key / open-menu key interceptor once.
+        // It must run before the focused control sees the key, otherwise
+        // Alt+F would never reach the menu bar from a text box.
+        let _subscription: Entity<Subscription> =
+            window.use_keyed_state((self.id.clone(), "keys"), cx, |_, cx| {
+                let state = state.clone();
+                let data = data.clone();
+                let focus = focus.clone();
+                cx.intercept_keystrokes(move |event, window, cx| {
+                    let ks = &event.keystroke;
+                    if handle_key(
+                        &state,
+                        &data,
+                        &focus,
+                        &ks.key,
+                        ks.modifiers.alt,
+                        ks.modifiers.control || ks.modifiers.platform,
+                        window,
+                        cx,
+                    ) {
+                        cx.stop_propagation();
+                    }
+                })
+            });
+
+        let (open, highlight) = {
+            let s = state.read(cx);
+            (s.open, s.highlight)
+        };
         let on_select = self.on_select;
 
         let items: Vec<AnyElement> = self
@@ -119,8 +375,9 @@ impl RenderOnce for MenuBar {
             .enumerate()
             .map(|(mi, menu)| {
                 let is_open = open == Some(mi);
-                let click_state = open_state.clone();
-                let hover_state = open_state.clone();
+                let click_state = state.clone();
+                let click_focus = focus.clone();
+                let hover_state = state.clone();
                 let trigger = div()
                     .id((self.id.clone(), format!("item-{}", mi)))
                     .relative()
@@ -128,17 +385,26 @@ impl RenderOnce for MenuBar {
                     .px(px(8.0))
                     .flex()
                     .items_center()
-                    .on_click(move |_, _, cx| {
-                        let now = *click_state.read(cx);
-                        set_open(
-                            &click_state,
-                            if now == Some(mi) { None } else { Some(mi) },
-                            cx,
-                        );
+                    .on_click(move |_, window, cx| {
+                        if click_state.read(cx).open == Some(mi) {
+                            close_menu(&click_state, window, cx);
+                        } else {
+                            open_menu(&click_state, &click_focus, mi, None, window, cx);
+                        }
                     })
-                    .on_hover(move |hovered, _, cx| {
-                        if *hovered && hover_state.read(cx).is_some() {
-                            set_open(&hover_state, Some(mi), cx);
+                    .on_hover(move |hovered, window, cx| {
+                        if *hovered
+                            && hover_state.read(cx).open.is_some()
+                            && hover_state.read(cx).open != Some(mi)
+                        {
+                            // Switching by hover keeps keyboard focus where
+                            // it is; only the open menu changes.
+                            hover_state.update(cx, |s, cx| {
+                                s.open = Some(mi);
+                                s.highlight = None;
+                                cx.notify();
+                            });
+                            let _ = window;
                         }
                     })
                     .child(Label::new(menu.label, scheme))
@@ -179,9 +445,11 @@ impl RenderOnce for MenuBar {
                                     .into_any_element();
                             }
                             let handler = on_select.clone();
-                            let close_state = open_state.clone();
+                            let close_state = state.clone();
+                            let hover_state = state.clone();
                             let item_id = item.id.clone();
                             let disabled = item.disabled;
+                            let is_highlighted = highlight == Some(ii) && !disabled;
                             div()
                                 .id((self.id.clone(), format!("item-{mi}-{ii}")))
                                 .h(px(metrics::MENU_ITEM_HEIGHT))
@@ -189,10 +457,21 @@ impl RenderOnce for MenuBar {
                                 .flex_row()
                                 .items_center()
                                 .pr(px(16.0))
+                                .when(is_highlighted, |d| d.bg(scheme.menu_highlight))
                                 .when(!disabled, |d| {
-                                    d.hover(|s| s.bg(scheme.menu_highlight)).on_click(
+                                    d.on_hover(move |hovered, _, cx| {
+                                        if *hovered {
+                                            hover_state.update(cx, |s, cx| {
+                                                if s.highlight != Some(ii) {
+                                                    s.highlight = Some(ii);
+                                                    cx.notify();
+                                                }
+                                            });
+                                        }
+                                    })
+                                    .on_click(
                                         move |_, window, cx| {
-                                            set_open(&close_state, None, cx);
+                                            close_menu(&close_state, window, cx);
                                             if let Some(f) = &handler {
                                                 f(item_id.clone(), window, cx);
                                             }
@@ -204,14 +483,30 @@ impl RenderOnce for MenuBar {
                                         .w(px(metrics::MENU_CHECK_WIDTH))
                                         .flex()
                                         .justify_center()
-                                        .when(item.checked, |d| d.child(Label::new("✓", scheme))),
+                                        .when(item.checked, |d| {
+                                            d.child(Label::new("✓", scheme).color(
+                                                if is_highlighted {
+                                                    scheme.highlight_text
+                                                } else {
+                                                    scheme.menu_text
+                                                },
+                                            ))
+                                        }),
                                 )
-                                .child(Label::new(item.label, scheme).disabled(disabled))
+                                .child(Label::new(item.label, scheme).disabled(disabled).color(
+                                    if is_highlighted {
+                                        scheme.highlight_text
+                                    } else {
+                                        scheme.menu_text
+                                    },
+                                ))
                                 .into_any_element()
                         })
                         .collect();
+                    let out_state = state.clone();
                     popup = popup.content(
                         div()
+                            .id((self.id.clone(), format!("menu-{mi}")))
                             .relative()
                             .min_w(px(180.0))
                             .bg(scheme.menu)
@@ -220,6 +515,12 @@ impl RenderOnce for MenuBar {
                             .flex_col()
                             .font_family(FONT_FAMILY)
                             .text_size(px(metrics::FONT_SIZE))
+                            .on_mouse_down_out(move |_, window, cx| {
+                                // Win98: clicking elsewhere dismisses the
+                                // menu and the click is consumed.
+                                close_menu(&out_state, window, cx);
+                                cx.stop_propagation();
+                            })
                             .children(rows)
                             .child(bevel_overlay(BevelStyle::Raised, scheme)),
                     );
@@ -239,6 +540,33 @@ impl RenderOnce for MenuBar {
             .font_family(FONT_FAMILY)
             .text_size(px(metrics::FONT_SIZE))
             .text_color(scheme.menu_text)
+            .track_focus(&focus.tab_index(0).tab_stop(false))
             .children(items)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn items() -> Vec<MenuItem> {
+        vec![
+            MenuItem::new("new", "新規(&N)"),
+            MenuItem::separator(),
+            MenuItem::new("undo", "元に戻す(&U)").disabled(true),
+            MenuItem::new("exit", "終了(&X)"),
+        ]
+    }
+
+    #[test]
+    fn step_skips_separator_and_disabled() {
+        let items = items();
+        assert_eq!(first_selectable(&items), Some(0));
+        assert_eq!(last_selectable(&items), Some(3));
+        assert_eq!(step_selectable(&items, None, 1), Some(0));
+        assert_eq!(step_selectable(&items, None, -1), Some(3));
+        assert_eq!(step_selectable(&items, Some(0), 1), Some(3));
+        assert_eq!(step_selectable(&items, Some(3), 1), Some(0));
+        assert_eq!(step_selectable(&items, Some(0), -1), Some(3));
     }
 }

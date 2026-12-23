@@ -68,8 +68,9 @@ fn clock_text() -> String {
 }
 
 impl Render for Gallery {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let scheme = self.scheme;
+        let maximized = window.is_maximized();
         let weak: WeakEntity<Self> = cx.entity().downgrade();
         let upd = |f: fn(&mut Gallery)| {
             let weak = weak.clone();
@@ -282,6 +283,7 @@ impl Render for Gallery {
             .child(
                 div()
                     .p(px(10.0))
+                    .when(maximized, |d| d.flex_1())
                     .flex()
                     .flex_col()
                     .child(
@@ -345,14 +347,22 @@ impl Render for Gallery {
             .bg(scheme.desktop)
             .flex()
             .flex_col()
-            .child(
+            .child(if maximized {
+                // Maximized: the window fills the desktop above the
+                // taskbar, with no frame bevel (ClassicWindow handles
+                // the bevel; the scene handles the size).
+                div()
+                    .flex_1()
+                    .flex()
+                    .child(div().flex_1().h_full().child(inner))
+            } else {
                 div()
                     .flex_1()
                     .flex()
                     .justify_center()
                     .pt(px(24.0))
-                    .child(div().w(px(680.0)).child(inner)),
-            )
+                    .child(div().w(px(680.0)).child(inner))
+            })
             .child(
                 div()
                     .relative()

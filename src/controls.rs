@@ -610,6 +610,12 @@ impl RenderOnce for ListBox {
 
 // ---------------------------------------------------------------- ComboBox
 
+#[derive(Default)]
+struct ComboState {
+    open: bool,
+    highlight: usize,
+}
+
 #[derive(IntoElement)]
 pub struct ComboBox {
     id: ElementId,
@@ -652,12 +658,22 @@ impl ComboBox {
 impl RenderOnce for ComboBox {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = self.scheme;
-        let open_state = bool_state(&self.id, "open", window, cx);
-        let open = *open_state.read(cx);
+        let state =
+            window.use_keyed_state((self.id.clone(), "state"), cx, |_, _| ComboState::default());
+        let (open, highlight) = {
+            let s = state.read(cx);
+            (s.open, s.highlight)
+        };
         let focus = focus_handle(&self.id, window, cx);
+        let focused = focus.is_focused(window);
         let current = self.items.get(self.selected).cloned().unwrap_or_default();
         let on_select = self.on_select;
-        let toggle_state = open_state.clone();
+        let selected = self.selected;
+        let total_items = self.items.len();
+        let toggle_state = state.clone();
+        let toggle_focus = focus.clone();
+        let key_state = state.clone();
+        let key_select = on_select.clone();
         let trigger = base_font(scheme)
             .id((self.id.clone(), "trigger"))
             .w(px(self.width))
@@ -665,19 +681,107 @@ impl RenderOnce for ComboBox {
             .flex()
             .flex_row()
             .track_focus(&focus.tab_index(0).tab_stop(true))
-            .on_click(move |_, _, cx| {
-                let now = *toggle_state.read(cx);
-                set_bool(&toggle_state, !now, cx);
+            // Mouse-down, not click: GPUI synthesizes a click from
+            // Enter/Space on the focused trigger, which would reopen
+            // the dropdown right after Enter selected an item. Win98
+            // combos also open on mouse-down.
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                toggle_focus.focus(window, cx);
+                toggle_state.update(cx, |s, cx| {
+                    s.open = !s.open;
+                    if s.open {
+                        s.highlight = selected;
+                    }
+                    cx.notify();
+                });
+            })
+            .on_key_down(move |event, window, cx| {
+                if total_items == 0 {
+                    return;
+                }
+                let ks = &event.keystroke;
+                let (is_open, hl) = {
+                    let s = key_state.read(cx);
+                    (s.open, s.highlight)
+                };
+                let set = |open: bool, highlight: usize, cx: &mut App| {
+                    key_state.update(cx, |s, cx| {
+                        s.open = open;
+                        s.highlight = highlight;
+                        cx.notify();
+                    });
+                };
+                match ks.key.as_str() {
+                    "escape" if is_open => {
+                        // Cancel: selection is unchanged.
+                        set(false, selected, cx);
+                        cx.stop_propagation();
+                    }
+                    "enter" | "space" if !is_open => {
+                        set(true, selected, cx);
+                        cx.stop_propagation();
+                    }
+                    "enter" | "space" if is_open => {
+                        set(false, hl, cx);
+                        if let Some(f) = &key_select {
+                            f(hl, window, cx);
+                        }
+                        cx.stop_propagation();
+                    }
+                    "f4" => {
+                        set(!is_open, selected, cx);
+                        cx.stop_propagation();
+                    }
+                    "down" if ks.modifiers.alt => {
+                        set(true, selected, cx);
+                        cx.stop_propagation();
+                    }
+                    "down" | "up" => {
+                        let dir: isize = if ks.key == "down" { 1 } else { -1 };
+                        if is_open {
+                            let next =
+                                (hl as isize + dir).clamp(0, total_items as isize - 1) as usize;
+                            set(true, next, cx);
+                        } else {
+                            // Closed combo: arrows change the selection.
+                            let next = (selected as isize + dir).clamp(0, total_items as isize - 1)
+                                as usize;
+                            if next != selected
+                                && let Some(f) = &key_select
+                            {
+                                f(next, window, cx);
+                            }
+                        }
+                        cx.stop_propagation();
+                    }
+                    "home" if is_open => {
+                        set(true, 0, cx);
+                        cx.stop_propagation();
+                    }
+                    "end" if is_open => {
+                        set(true, total_items - 1, cx);
+                        cx.stop_propagation();
+                    }
+                    _ => {}
+                }
             })
             .child(
                 div()
                     .relative()
                     .flex_1()
-                    .bg(scheme.window)
+                    .bg(if focused && !open {
+                        scheme.highlight
+                    } else {
+                        scheme.window
+                    })
                     .px(px(3.0))
                     .flex()
                     .items_center()
-                    .child(Label::new(current, scheme).color(scheme.window_text))
+                    .child(Label::new(current, scheme).color(if focused && !open {
+                        scheme.highlight_text
+                    } else {
+                        scheme.window_text
+                    }))
                     .child(bevel_overlay(BevelStyle::Sunken, scheme)),
             )
             .child(
@@ -687,7 +791,14 @@ impl RenderOnce for ComboBox {
                     .h_full()
                     .bg(scheme.control)
                     .child(triangle(Triangle::Down, scheme))
-                    .child(bevel_overlay(BevelStyle::AltRaised, scheme)),
+                    .child(bevel_overlay(
+                        if open {
+                            BevelStyle::AltPressed
+                        } else {
+                            BevelStyle::AltRaised
+                        },
+                        scheme,
+                    )),
             );
         let mut popup = Popup::new((self.id.clone(), "popup"), trigger).anchor(Anchor::TopLeft);
         if open {
@@ -696,7 +807,7 @@ impl RenderOnce for ComboBox {
             const VISIBLE: usize = 9;
             let total = self.items.len();
             let start = if total > VISIBLE {
-                self.selected.saturating_sub(4).min(total - VISIBLE)
+                highlight.saturating_sub(4).min(total - VISIBLE)
             } else {
                 0
             };
@@ -707,24 +818,38 @@ impl RenderOnce for ComboBox {
                 .skip(start)
                 .take(VISIBLE)
                 .map(|(i, item)| {
-                    let is_sel = i == self.selected;
+                    let is_highlighted = i == highlight;
                     let handler = on_select.clone();
-                    let close_state = open_state.clone();
+                    let close_state = state.clone();
+                    let hover_state = state.clone();
                     div()
                         .id((self.id.clone(), format!("item-{i}")))
                         .h(px(metrics::LIST_ITEM_HEIGHT))
                         .px(px(4.0))
                         .flex()
                         .items_center()
-                        .when(is_sel, |d| d.bg(scheme.highlight))
-                        .hover(|s| s.bg(scheme.highlight))
+                        .when(is_highlighted, |d| d.bg(scheme.highlight))
+                        .on_hover(move |hovered, _, cx| {
+                            if *hovered {
+                                hover_state.update(cx, |s, cx| {
+                                    if s.highlight != i {
+                                        s.highlight = i;
+                                        cx.notify();
+                                    }
+                                });
+                            }
+                        })
                         .on_click(move |_, window, cx| {
-                            set_bool(&close_state, false, cx);
+                            close_state.update(cx, |s, cx| {
+                                s.open = false;
+                                s.highlight = i;
+                                cx.notify();
+                            });
                             if let Some(f) = &handler {
                                 f(i, window, cx);
                             }
                         })
-                        .child(Label::new(item, scheme).color(if is_sel {
+                        .child(Label::new(item, scheme).color(if is_highlighted {
                             scheme.highlight_text
                         } else {
                             scheme.window_text
@@ -733,14 +858,25 @@ impl RenderOnce for ComboBox {
                 })
                 .collect();
             let show_scrollbar = total > VISIBLE;
+            let out_state = state.clone();
             popup = popup.content(
                 base_font(scheme)
+                    .id((self.id.clone(), "dropdown"))
                     .relative()
                     .w(px(self.width))
                     .bg(scheme.window)
                     .p(px(metrics::LIST_PADDING))
                     .flex()
                     .flex_row()
+                    .on_mouse_down_out(move |_, _, cx| {
+                        // Clicking elsewhere dismisses and is consumed,
+                        // like a menu.
+                        out_state.update(cx, |s, cx| {
+                            s.open = false;
+                            cx.notify();
+                        });
+                        cx.stop_propagation();
+                    })
                     .child(div().flex_1().flex().flex_col().children(rows))
                     .when(show_scrollbar, |d| {
                         d.child(

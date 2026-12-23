@@ -21,11 +21,11 @@ Common Controls (comctl32) of the Windows 98 era, and the Win98 shell.
 | Edit / TextBox (single-line) | impl | gpui-base Input; multiline later |
 | Edit (multiline, password) | todo | |
 | ListBox (single/multi, keyboard) | impl | multi-select later |
-| ComboBox (dropdown list) | impl | editable combo later |
+| ComboBox (dropdown list) | impl | editable combo later; Esc/outside-click dismiss, F4/Alt+Down, arrows/Home/End, Enter/Space select |
 | ScrollBar (H/V, arrows, dithered track) | impl | |
-| Menu bar + dropdown menus | impl | |
+| Menu bar + dropdown menus | impl | Alt+access key, arrows, Enter, Esc/outside-click dismiss (click consumed), hover switch |
 | ContextMenu | todo | same popup as Menu |
-| Window chrome (caption, buttons, frame) | impl | drag, min/max/close |
+| Window chrome (caption, buttons, frame) | impl | Windows: window_control_area (HTCAPTION/HT*BUTTON) drag, dblclick + button max/restore toggle, restore glyph, no frame bevel when maximized; other platforms: slop drag + zoom toggle |
 | Dialog frame (fixed, no max) | todo | |
 | MDI client + child windows | todo | VB6 reference |
 | Separator (etched line) | impl | via BevelStyle |
