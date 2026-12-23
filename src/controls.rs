@@ -13,7 +13,7 @@ use gpui_kit::{
 };
 use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
 
-use crate::bevel::{BevelStyle, bevel_overlay, focus_rect_overlay};
+use crate::bevel::{BevelStyle, bevel_overlay, focus_rect_overlay, focus_rect_overlay_margins};
 use crate::label::Label;
 use crate::metrics;
 use crate::theme::{FONT_FAMILY, Scheme};
@@ -804,7 +804,11 @@ impl ParentElement for TabControl {
     }
 }
 
-fn tab_edges(scheme: Scheme, selected: bool) -> AnyElement {
+/// TabTop border (WPF Classic / Classic.Avalonia): outer radius 3,
+/// inner radius 2, drawn as 1px staircase corners. Highlight top/left
+/// (light_light outer, light inner), shadow right (dark inner,
+/// dark_dark outer), no bottom edge — the page covers it.
+fn tab_edges(scheme: Scheme) -> AnyElement {
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
@@ -812,44 +816,32 @@ fn tab_edges(scheme: Scheme, selected: bool) -> AnyElement {
             let y = bounds.origin.y;
             let w = bounds.size.width;
             let h = bounds.size.height;
-            // Top: white, with 2px corner cuts. Left: white. Right:
-            // dark_dark outer, dark inner. Bottom: none (page covers).
-            window.paint_quad(fill(
-                Bounds::new(point(x + px(2.0), y), size(w - px(4.0), px(1.0))),
-                scheme.control_light_light,
-            ));
-            window.paint_quad(fill(
-                Bounds::new(point(x + px(1.0), y + px(1.0)), size(w - px(2.0), px(1.0))),
-                scheme.control_light,
-            ));
-            window.paint_quad(fill(
-                Bounds::new(point(x, y + px(2.0)), size(px(1.0), h - px(2.0))),
-                scheme.control_light_light,
-            ));
-            window.paint_quad(fill(
-                Bounds::new(point(x + px(1.0), y + px(2.0)), size(px(1.0), h - px(2.0))),
-                scheme.control_light,
-            ));
-            window.paint_quad(fill(
-                Bounds::new(
-                    point(x + w - px(1.0), y + px(2.0)),
-                    size(px(1.0), h - px(2.0)),
-                ),
-                scheme.control_dark_dark,
-            ));
-            window.paint_quad(fill(
-                Bounds::new(
-                    point(x + w - px(2.0), y + px(2.0)),
-                    size(px(1.0), h - px(2.0)),
-                ),
-                scheme.control_dark,
-            ));
-            if !selected {
+            let ll = scheme.control_light_light;
+            let l = scheme.control_light;
+            let d = scheme.control_dark;
+            let dd = scheme.control_dark_dark;
+            let mut quad = |qx: f32, qy: f32, qw: f32, qh: f32, color| {
                 window.paint_quad(fill(
-                    Bounds::new(point(x, y + h - px(1.0)), size(w, px(1.0))),
-                    scheme.control_dark_dark,
+                    Bounds::new(point(x + px(qx), y + px(qy)), size(px(qw), px(qh))),
+                    color,
                 ));
-            }
+            };
+            let wf = f32::from(w);
+            let hf = f32::from(h);
+            // Outer highlight: top row and left column, corner at (1,1).
+            quad(2.0, 0.0, wf - 4.0, 1.0, ll);
+            quad(1.0, 1.0, 1.0, 1.0, ll);
+            quad(0.0, 2.0, 1.0, hf - 2.0, ll);
+            // Inner highlight: top row inset 1, left column, corner (2,2).
+            quad(3.0, 1.0, wf - 6.0, 1.0, l);
+            quad(2.0, 2.0, 1.0, 1.0, l);
+            quad(1.0, 3.0, 1.0, hf - 3.0, l);
+            // Inner shadow: right column, corner at (w-3,2).
+            quad(wf - 3.0, 2.0, 1.0, 1.0, d);
+            quad(wf - 2.0, 3.0, 1.0, hf - 3.0, d);
+            // Outer shadow: right column, corner at (w-2,1).
+            quad(wf - 2.0, 1.0, 1.0, 1.0, dd);
+            quad(wf - 1.0, 2.0, 1.0, hf - 2.0, dd);
         },
     )
     .absolute()
@@ -859,18 +851,61 @@ fn tab_edges(scheme: Scheme, selected: bool) -> AnyElement {
     .into_any_element()
 }
 
+/// Selected-tab merge strip: painted over the page's top bevel rows
+/// below the selected tab so tab and page read as one body. Face fill
+/// in the middle, side bevel columns continuing down.
+fn tab_merge_strip(scheme: Scheme) -> AnyElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let x = bounds.origin.x;
+            let y = bounds.origin.y;
+            let wf = f32::from(bounds.size.width);
+            let hf = f32::from(bounds.size.height);
+            let mut quad = |qx: f32, qw: f32, color| {
+                window.paint_quad(fill(
+                    Bounds::new(point(x + px(qx), y), size(px(qw), px(hf))),
+                    color,
+                ));
+            };
+            quad(0.0, 1.0, scheme.control_light_light);
+            quad(1.0, 1.0, scheme.control_light);
+            quad(2.0, wf - 4.0, scheme.control);
+            quad(wf - 2.0, 1.0, scheme.control_dark);
+            quad(wf - 1.0, 1.0, scheme.control_dark_dark);
+        },
+    )
+    .absolute()
+    .left_0()
+    .right_0()
+    .bottom(px(-1.0))
+    .h(px(1.0))
+    .into_any_element()
+}
+
 impl RenderOnce for TabControl {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = self.scheme;
         let on_select = self.on_select;
+        let selected = self.selected;
+        let count = self.tabs.len();
+        let focus = focus_handle(&self.id, window, cx);
+        let focused = focus.is_focused(window);
+        let key_select = on_select.clone();
         let tabs: Vec<AnyElement> = self
             .tabs
             .into_iter()
             .enumerate()
             .map(|(i, label)| {
-                let is_sel = i == self.selected;
+                let is_sel = i == selected;
                 let handler = on_select.clone();
-                div()
+                let click_focus = focus.clone();
+                let expand = if is_sel {
+                    metrics::TAB_SELECTED_EXPAND
+                } else {
+                    0.0
+                };
+                let tab = div()
                     .id((self.id.clone(), format!("item-{}", i)))
                     .relative()
                     .h(px(metrics::TAB_HEIGHT
@@ -879,50 +914,78 @@ impl RenderOnce for TabControl {
                         } else {
                             0.0
                         }))
-                    .px(px(metrics::TAB_PADDING_X + if is_sel { 2.0 } else { 0.0 }))
+                    .mt(px(-expand))
+                    .ml(px(-expand))
+                    .mr(px(-expand))
+                    .px(px(metrics::TAB_PADDING_X + expand))
                     .bg(scheme.control)
                     .flex()
                     .items_center()
-                    .when(!is_sel, |d| d.mt(px(metrics::TAB_SELECTED_EXTRA_HEIGHT)))
+                    .justify_center()
                     .on_click(move |_, window, cx| {
+                        click_focus.focus(window, cx);
                         if let Some(f) = &handler {
                             f(i, window, cx);
                         }
                     })
                     .child(Label::new(label, scheme))
-                    .when(is_sel, |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .bottom(px(-2.0))
-                                .left(px(2.0))
-                                .right(px(2.0))
-                                .h(px(2.0))
-                                .bg(scheme.control),
-                        )
-                    })
-                    .child(tab_edges(scheme, is_sel))
-                    .into_any_element()
+                    .child(tab_edges(scheme))
+                    .when(is_sel, |d| d.child(tab_merge_strip(scheme)))
+                    .when(is_sel && focused, |d| {
+                        d.child(focus_rect_overlay_margins(
+                            metrics::TAB_FOCUS_MARGIN_X,
+                            metrics::TAB_FOCUS_MARGIN_TOP,
+                            metrics::TAB_FOCUS_MARGIN_X,
+                            metrics::TAB_FOCUS_MARGIN_BOTTOM,
+                            scheme.control_text,
+                        ))
+                    });
+                if is_sel {
+                    // ZIndex 1: selected tab paints over neighbours and
+                    // over the page top edge it merges into.
+                    gpui_kit::deferred(tab).into_any_element()
+                } else {
+                    tab.into_any_element()
+                }
             })
             .collect();
         base_font(scheme)
             .flex()
             .flex_col()
-            .child(gpui_kit::deferred(
+            .child(
                 div()
+                    .id((self.id.clone(), "strip"))
+                    .relative()
+                    .h(px(metrics::TAB_HEADER_MARGIN + metrics::TAB_HEIGHT))
+                    .pt(px(metrics::TAB_HEADER_MARGIN))
+                    .pl(px(metrics::TAB_HEADER_MARGIN))
+                    .pr(px(metrics::TAB_HEADER_MARGIN))
                     .flex()
                     .flex_row()
-                    .items_end()
-                    .pl(px(2.0))
-                    .gap(px(1.0))
+                    .items_start()
+                    .track_focus(&focus.tab_index(0).tab_stop(true))
+                    .on_key_down(move |event, window, cx| {
+                        if count == 0 {
+                            return;
+                        }
+                        let next = match event.keystroke.key.as_str() {
+                            "right" => Some((selected + 1).min(count - 1)),
+                            "left" => Some(selected.saturating_sub(1)),
+                            "home" => Some(0),
+                            "end" => Some(count - 1),
+                            _ => None,
+                        };
+                        if let (Some(i), Some(f)) = (next, &key_select) {
+                            f(i, window, cx);
+                        }
+                    })
                     .children(tabs),
-            ))
+            )
             .child(
                 div()
                     .relative()
-                    .mt(px(-2.0))
                     .bg(scheme.control)
-                    .p(px(10.0))
+                    .p(px(metrics::TAB_PAGE_BORDER + metrics::TAB_PAGE_PADDING))
                     .children(self.children)
                     .child(bevel_overlay(BevelStyle::TabPage, scheme)),
             )

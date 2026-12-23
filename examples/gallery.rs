@@ -301,7 +301,7 @@ impl Render for Gallery {
                                     });
                                 }
                             })
-                            .child(page),
+                            .child(div().p(px(5.0)).child(page)),
                     )
                     .child(
                         div()

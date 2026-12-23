@@ -49,8 +49,11 @@ scaling rounds down, so 1px bevel lines are never blurred.
 | ComboBox height / button width | 21 / 16 | [98], [CA] scrollbar width |
 | ListBox item height | 15 | [guess] 11px font + 2+2 |
 | ListBox padding | 2 | [98] tree-view padding 6 is for tree |
-| Tab height / padding x | 21 / 10 | [guess]; [CA] TabItem margin 4,4,4,2 |
-| Selected tab extra height | 2 | [W32] property sheet |
+| Tab height / padding x / border | 18 / 6 / 2 | [CA] TabItem Padding 6,0,6,0, BorderThickness 2, TabTop |
+| Selected tab expansion | margin -2,-2,-2,-1 (h 21) | [CA] TabItem:selected |
+| Tab header panel margin | 2,2,2,0 | [CA] TabControl ItemsPresenter |
+| Tab page border / padding | 3 / 2 | [CA] TabControl BorderThickness 3, Padding 2, Raised |
+| Tab focus dotted rect margin | 4,4,4,2 | [CA] TabItemFocusVisual |
 | GroupBox padding | 10 | [guess] |
 | GroupBox label inset | 8 | [guess] |
 | ToolBar button height / padding x | 22 / 6 | [guess]; [CA] ToolBar 16/24 icons |
@@ -89,3 +92,16 @@ Known deviations from the approved mockup:
 - No window icon or Start flag (Microsoft artwork is not copied).
 - Linux capture font is the Noto/DejaVu fallback, not Tahoma /
   MS UI Gothic; font identity is unverified on Linux (see font.md).
+
+### Tab rework measured 2026-12-24 (captures/gallery.png + gallery-tabs-zoom.png)
+
+User flagged the tabs as awkward; reworked to the Classic.Avalonia
+values above. Pixel-measured on the 100% capture: selected tab
+x53..90, y99..119 (38x21), unselected tabs x91..122 / x123..156,
+y101..118 (32x18, adjacent, no gap, no bottom line), page top bevel
+y119 (white) / y120 (#dfdfdf), interrupted under the selected tab
+(face fill + side columns continuing through both rows), selected
+right edge #808080 x89 + #000000 x90 adjacent to the next tab's
+white left edge x91. Tab click switching, Right-arrow keyboard
+switching and the focus dotted rect (margin 4,4,4,2) verified by
+Xvfb input injection captures.

@@ -172,13 +172,25 @@ pub fn bevel_overlay(style: BevelStyle, scheme: Scheme) -> impl gpui_kit::IntoEl
 /// Dotted focus rectangle, inset by `inset` px: 1px dots on a 2px pitch,
 /// alternating starting with a dot at the top-left corner.
 pub fn focus_rect_overlay(inset: f32, color: Rgb) -> impl gpui_kit::IntoElement {
+    focus_rect_overlay_margins(inset, inset, inset, inset, color)
+}
+
+/// Dotted focus rectangle with per-side margins (left, top, right, bottom),
+/// e.g. the tab focus adorner margin 4,4,4,2.
+pub fn focus_rect_overlay_margins(
+    left: f32,
+    top: f32,
+    right: f32,
+    bottom: f32,
+    color: Rgb,
+) -> impl gpui_kit::IntoElement {
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
-            let x0 = bounds.origin.x + px(inset);
-            let y0 = bounds.origin.y + px(inset);
-            let x1 = bounds.origin.x + bounds.size.width - px(inset) - px(1.0);
-            let y1 = bounds.origin.y + bounds.size.height - px(inset) - px(1.0);
+            let x0 = bounds.origin.x + px(left);
+            let y0 = bounds.origin.y + px(top);
+            let x1 = bounds.origin.x + bounds.size.width - px(right) - px(1.0);
+            let y1 = bounds.origin.y + bounds.size.height - px(bottom) - px(1.0);
             let mut x = x0;
             while x <= x1 {
                 window.paint_quad(fill(

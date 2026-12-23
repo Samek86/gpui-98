@@ -68,9 +68,24 @@ pub const MENU_ITEM_HEIGHT: f32 = 18.0;
 pub const MENU_ITEM_PADDING_X: f32 = 16.0;
 pub const MENU_CHECK_WIDTH: f32 = 16.0;
 
-pub const TAB_HEIGHT: f32 = 21.0;
-pub const TAB_PADDING_X: f32 = 10.0;
-pub const TAB_SELECTED_EXTRA_HEIGHT: f32 = 2.0;
+/// TabItem slot height (border 2 + 11px text line). Classic.Avalonia
+/// TabItem: Padding 6,0,6,0, BorderThickness 2, BorderStyle TabTop.
+pub const TAB_HEIGHT: f32 = 18.0;
+pub const TAB_PADDING_X: f32 = 6.0;
+pub const TAB_BORDER: f32 = 2.0;
+/// Selected tab expands by margin -2,-2,-2,-1: 2px up/left/right into
+/// the header margin and neighbours, 1px down over the page top edge.
+pub const TAB_SELECTED_EXPAND: f32 = 2.0;
+pub const TAB_SELECTED_EXTRA_HEIGHT: f32 = 3.0;
+/// Header panel margin 2,2,2,0 around the tab strip.
+pub const TAB_HEADER_MARGIN: f32 = 2.0;
+/// Content page: BorderStyle Raised, BorderThickness 3, Padding 2.
+pub const TAB_PAGE_BORDER: f32 = 3.0;
+pub const TAB_PAGE_PADDING: f32 = 2.0;
+/// Focus dotted rect margin 4,4,4,2 inside the selected tab.
+pub const TAB_FOCUS_MARGIN_X: f32 = 4.0;
+pub const TAB_FOCUS_MARGIN_TOP: f32 = 4.0;
+pub const TAB_FOCUS_MARGIN_BOTTOM: f32 = 2.0;
 
 pub const GROUPBOX_PADDING: f32 = 10.0;
 pub const GROUPBOX_LABEL_INSET: f32 = 8.0;
