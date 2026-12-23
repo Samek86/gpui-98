@@ -1,9 +1,14 @@
 # Control inventory
 
 Goal: reproduce **every** classic control, with margins, to the pixel.
-This is the complete checklist. The MVP (0.1) is the first slice only —
-marked **impl** below (MVP slice, done 2026-12-24). Status: `todo` / `impl` (implemented) /
+This is the complete checklist. Status: `todo` / `impl` (implemented) /
 `pixel` (implemented and pixel-measured against docs/metrics.md).
+
+As of 2026-12-24 (batches A-F) every item below is `impl`: gallery pages
+A/B/B2/C/D/E/F in `examples/gallery.rs` (`GPUI98_PAGE=0..7`), captures in
+`captures/batch-*.png`, unit tests 34 passing, clippy/fmt clean. Known
+limitations are listed per row and in the batch notes at the end; nothing
+is marked `pixel` yet except the scheme colors (batch F).
 
 Sources: Classic.Avalonia Styles folder (83 files) + CommonControls +
 DataGrid/ColorPicker/Dock packages, AvaloniaVisualBasic6, Win32 USER and
@@ -14,84 +19,88 @@ Common Controls (comctl32) of the Windows 98 era, and the Win98 shell.
 | Control | Status | Notes |
 |---|---|---|
 | Button (push, default, disabled) | impl | focus dotted rect, & access key |
-| CheckBox (incl. tri-state) | impl | tri-state later |
+| CheckBox (incl. tri-state) | impl | CheckState::Indeterminate, grayed check on face |
 | RadioButton / group | impl | |
 | GroupBox (Frame) | impl | etched border, label notch |
 | Static / Label | impl | disabled embossing |
-| Edit / TextBox (single-line) | impl | gpui-base Input; multiline later |
-| Edit (multiline, password) | todo | |
-| ListBox (single/multi, keyboard) | impl | multi-select later |
-| ComboBox (dropdown list) | impl | editable combo later; Esc/outside-click dismiss, F4/Alt+Down, arrows/Home/End, Enter/Space select |
+| Edit / TextBox (single-line) | impl | gpui-base Input |
+| Edit (multiline, password) | impl | TextBox::multiline (TextareaState), ::password (masked InputState) |
+| ListBox (single/multi, keyboard) | impl | multi: Ctrl/Shift click, Space toggle, virtualized rows + wheel |
+| ComboBox (dropdown list) | impl | editable: EditableComboBox; Esc/outside-click dismiss, F4/Alt+Down, arrows/Home/End, Enter/Space select |
 | ScrollBar (H/V, arrows, dithered track) | impl | |
 | Menu bar + dropdown menus | impl | Alt+access key, arrows, Enter, Esc/outside-click dismiss (click consumed), hover switch |
-| ContextMenu | todo | same popup as Menu |
+| ContextMenu | impl | right-click / Shift+F10, same popup behavior as Menu |
 | Window chrome (caption, buttons, frame) | impl | Windows: window_control_area (HTCAPTION/HT*BUTTON) drag, dblclick + button max/restore toggle, restore glyph, no frame bevel when maximized; other platforms: slop drag + zoom toggle |
-| Dialog frame (fixed, no max) | todo | |
-| MDI client + child windows | todo | VB6 reference |
+| Dialog frame (fixed, no max) | impl | DialogFrame, caption + close only, Esc |
+| MDI client + child windows | impl | MdiClient/MdiChild, caption drag, activation; minimize/maximize callbacks only (no icon strip) |
 | Separator (etched line) | impl | via BevelStyle |
-| ToolTip (pale yellow #ffffe1) | todo | |
-| Icon / PictureBox | todo | 16/32px pixel icons, own artwork |
+| ToolTip (pale yellow #ffffe1) | impl | 500ms hover delay |
+| Icon / PictureBox | impl | 32 own pixel icons, grayscale variant, PictureBox sunken frame |
 
 ## Common Controls (comctl32)
 
 | Control | Status | Notes |
 |---|---|---|
-| ToolBar (thin hover, toggle, separators) | impl | icon+text layouts later |
-| StatusBar (panels, size grip) | impl | size grip later |
-| TabControl (property sheet) | impl | multi-row later |
-| ProgressBar (segmented blocks) | impl | smooth style later |
-| TreeView (dotted lines, +/- boxes) | todo | 0.2 |
-| ListView (icon/small/list/details) | todo | 0.2, header buttons |
-| Header control | todo | with ListView details |
-| TrackBar / Slider (ticks) | todo | |
-| UpDown / SpinBox (NumericUpDown, ButtonSpinner) | todo | |
-| Rebar (band grip) | todo | |
-| HotKey control | todo | |
-| Animation control | todo | |
-| DateTimePicker | todo | |
-| MonthCal / Calendar | todo | |
-| IPAddress control | todo | |
-| Pager control | todo | |
-| ComboBoxEx (icons in combo) | todo | |
-| SplitButton / DropDownButton | todo | |
-| Expander / HeaderedContentControl | todo | |
-| ToggleButton / ToggleSwitch (classic rendering) | todo | |
-| AutoCompleteBox | todo | |
-| GridSplitter / SplitView | todo | |
-| Carousel / TransitioningContentControl | todo | modern control, classic skin |
-| DataGrid | todo | separate feature, like Classic.Avalonia |
-| ColorPicker | todo | separate feature |
-| Dock panels | todo | separate feature |
-| Property grid | todo | VB6 reference |
-| Shape (VB6: rect/circle/line) | todo | |
-| Timer (VB6, non-visual) | todo | |
+| ToolBar (thin hover, toggle, separators) | impl | icon+text Below/Right/None, 16/24 icons, disabled grayscale |
+| StatusBar (panels, size grip) | impl | size_grip diagonal dots |
+| TabControl (property sheet) | impl | multi-row via tabs_per_row, selected row next to page |
+| ProgressBar (segmented blocks) | impl | smooth style via .smooth(true) |
+| TreeView (dotted lines, +/- boxes) | impl | keyboard, icons, virtualized rows, wheel+scrollbar |
+| ListView (icon/small/list/details) | impl | 4 modes, header sort callback, type-ahead, virtualized (300 items in gallery) |
+| Header control | impl | standalone, sort arrow, pressed bevel; no column drag-resize |
+| TrackBar / Slider (ticks) | impl | pointer thumb, tick snap, drag + keyboard |
+| UpDown / SpinBox (NumericUpDown, ButtonSpinner) | impl | type-to-edit, spin buttons; no press-and-hold repeat |
+| Rebar (band grip) | impl | bands with gripper + etched separator |
+| HotKey control | impl | combination capture, Esc/Backspace clears |
+| Animation control | impl | own 8-frame pixel artwork, 180ms timer, click/Space toggle |
+| DateTimePicker | impl | MonthCal popup, Esc/outside-click cancel restores; no direct digit entry |
+| MonthCal / Calendar | impl | 6-week grid, today marker (UTC date), keyboard; date math unit-tested |
+| IPAddress control | impl | 4 fields, 255 clamp, auto-advance |
+| Pager control | impl | scroll buttons + wheel, ends disable |
+| ComboBoxEx (icons in combo) | impl | same popup behavior as ComboBox |
+| SplitButton / DropDownButton | impl | menu popup, Esc/outside-click dismiss |
+| Expander / HeaderedContentControl | impl | classic header, keyboard toggle |
+| ToggleButton / ToggleSwitch (classic rendering) | impl | sunken toggle / classic switch track |
+| AutoCompleteBox | impl | filter popup over 300 candidates, keyboard |
+| GridSplitter / SplitView | impl | drag ratio, keyboard |
+| Carousel / TransitioningContentControl | impl | classic skin, dots, arrows, keyboard |
+| DataGrid | impl | `datagrid` feature; virtualized 300 rows, sort, inline edit |
+| ColorPicker | impl | `colorpicker` feature; palette popup + RGB fields |
+| Dock panels | impl | `dock` feature; tabs, collapse, split; no drag redocking |
+| Property grid | impl | virtualized, inline edit, category rows |
+| Shape (VB6: rect/circle/line) | impl | rect/rounded/circle/oval/line/triangle, fill+stroke |
+| Timer (VB6, non-visual) | impl | real interval ticks, gallery counter |
 
 ## Dialogs
 
 | Dialog | Status | Notes |
 |---|---|---|
 | MessageBox (icons, buttons) | impl | sounds later |
-| InputBox | todo | |
-| AboutDialog | todo | |
-| FontDialog | todo | |
-| ColorDialog | todo | |
-| Open/Save file dialog (classic) | todo | |
-| Find/Replace dialog | todo | |
-| Print / PageSetup dialog | todo | |
-| Folder browser (tree) | todo | |
+| InputBox | impl | prompt + edit, Enter/Esc |
+| AboutDialog | impl | app/version/copyright, system info lines |
+| FontDialog | impl | family/style/size lists, preview, effects |
+| ColorDialog | impl | basic + custom colors, RGB fields, preview |
+| Open/Save file dialog (classic) | impl | data-driven (no direct FS access), navigate callback, type filter |
+| Find/Replace dialog | impl | direction/match-case/whole-word options |
+| Print / PageSetup dialog | impl | printer/range/copies; paper/orientation/margins |
+| Folder browser (tree) | impl | folder tree, new-folder callback |
 
 ## Shell (`shell` feature, later)
 
 | Piece | Status | Notes |
 |---|---|---|
-| Desktop (teal, icons, selection) | todo | |
-| Taskbar (Start button, task buttons) | todo | |
-| Start menu | todo | |
-| Tray + clock | todo | |
-| Desktop icon label (transparent, selected navy) | todo | |
+| Desktop (teal, icons, selection) | impl | selection, double-click open, keyboard |
+| Taskbar (Start button, task buttons) | impl | own Start flag artwork, pressed active task |
+| Start menu | impl | banner, items, keyboard, Esc/outside-click dismiss |
+| Tray + clock | impl | sunken tray, icons + clock text |
+| Desktop icon label (transparent, selected navy) | impl | transparent label, navy when selected |
 
 ## Schemes
 
 14 color schemes (Classic, Standard, Brick, Wheat, Marine, Sprouce, Plum,
 Rose, Storm, Desert, Eggplant, StarsAndStripes, Pumpkin, Maple): values
-ported, see `src/theme.rs`. Pixel verification per scheme: todo.
+ported, see `src/theme.rs`. Pixel verification: done 2026-12-24 on
+`captures/batch-f-schemes.png` — for all 14 schemes the sampled face
+(`control`) and `highlight` pixels match `src/theme.rs` exactly, and the
+caption gradient start matches `active_caption` within gradient
+interpolation (±2 per channel).

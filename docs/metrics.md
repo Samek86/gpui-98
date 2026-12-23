@@ -129,3 +129,31 @@ not move the window under synthetic mouse input; menu does not
 close on Esc or outside click (closes by clicking the menu title
 again); maximize restore via caption button/double-click did not
 toggle back (restored via ShowWindow).
+
+## Batch A-F additions
+
+| Item | px | Source |
+|---|---|---|
+| ToolTip padding x/y, height | 4 / 2, 18 | [98] tooltip padding; height [guess] |
+| Icon small / large | 16 / 32 | [W32] SM_CXSMICON / SM_CXICON |
+| ToolBar icon small / large | 16 / 24 | [CA] ToolBarButton SmallIcon/LargeIcon |
+| StatusBar size grip | 13 | [W32] grip approx [guess] |
+| TreeView row / indent / +/- box | 16 / 16 / 9 | [98] tree-view; box [W32] |
+| ListView icon cell | 76x64 | [guess] Win98 Explorer large-icon spacing |
+| ListView small row / Header height | 18 / 18 | [guess] 16px icon + padding |
+| TrackBar height / thumb / tick | 28 / 11x21 / 4 | [CA] Slider approx [guess] |
+| UpDown button width | 16 | [CA] scrollbar width |
+| Rebar grip / band height | 7 / 26 | [CA] Rebar approx [guess] |
+| MonthCal cell / header | 24x16 / 18 | [guess] |
+| IPAddress field width | 28 | [guess] 3 digits + padding |
+| Pager button width | 14 | [guess] |
+| SplitButton arrow width | 14 | [guess] |
+| Expander header height | 18 | [guess] |
+| ToggleSwitch | 36x18 | [guess] classic rendering |
+| Splitter size | 6 | [CA] GridSplitter approx |
+| DataGrid / PropertyGrid row | 18 / 18 | [guess] |
+| File dialog row | 16 | [guess] 16px icon row |
+| Desktop icon cell | 76x72 | [W32] icon spacing approx |
+| Taskbar height / Start / task button | 30 / 84 / 190 | measured from mockup scene |
+| Start menu width / item height | 190 / 24 | [guess] Win98 start menu |
+| MDI child caption | 18 | [CA] WindowCaptionHeight |
