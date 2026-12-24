@@ -5,6 +5,8 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 description = "A Windows 98 UI kit for GPUI: pixel bevels, classic controls, and color schemes for Rust desktop apps."
 repository = "https://github.com/Samek86/gpui-98"
+homepage = "https://github.com/Samek86/gpui-98"
+readme = "README.md"
 keywords = ["gpui", "gui", "windows-98", "retro", "desktop"]
 categories = ["gui"]
 # vendor/ is a patched copy of gpui 0.3.0 (Apache-2.0), not part of

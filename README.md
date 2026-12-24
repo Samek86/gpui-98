@@ -6,31 +6,57 @@ A Windows 98 UI kit for [GPUI](https://gpui.rs): pixel bevels, classic
 controls, and the original system-color schemes, so Rust desktop apps
 can be built in that exact look — easily.
 
+![Explorer sample](captures/explorer-details.png)
+
 GPUI Kit gives you a polished modern design system. gpui-98 is the
 opposite: silver `#c0c0c0`, navy title gradients, 1px bevels, dotted
 focus rectangles, segmented progress bars, and no hover glow anywhere.
 It builds on GPUI Kit's unstyled `gpui-base` primitives and owns the
-whole presentation itself.
+whole presentation itself. No Microsoft assets are included; every
+icon is original pixel art drawn in the same shapes.
+
+![Component gallery](captures/gallery.png)
 
 ## Status
 
-0.1 MVP in progress. The full control inventory — every classic
-control, with implementation and pixel-verification status — is in
-[docs/controls.md](docs/controls.md). Metrics and their sources are in
-[docs/metrics.md](docs/metrics.md); font fidelity findings (including
-what cannot be identical, and why) are in
+Early (0.1), but the control inventory is complete: every classic
+control below is implemented, with per-control notes and known
+limitations in [docs/controls.md](docs/controls.md). Metrics and their
+sources are in [docs/metrics.md](docs/metrics.md); the Explorer
+sample's fidelity audit against real Windows 98 Explorer is in
+[docs/explorer-fidelity.md](docs/explorer-fidelity.md); font fidelity
+findings (including what cannot be identical, and why) are in
 [docs/font.md](docs/font.md).
 
-Implemented in the MVP slice: window chrome, menu bar, toolbar,
-button, checkbox, radio, group box, text box, combo box, list box,
-tab control, progress bar, status bar, scrollbar, and all 14 classic
-color schemes (Classic, Standard, Brick, Marine, Eggplant, …).
+- **Standard controls**: window chrome, menu bar + context menus,
+  toolbar, button, checkbox (incl. tri-state), radio, group box, label,
+  text box (single/multiline/password), editable combo box, list box,
+  tab control, progress bar (segmented/smooth), status bar, scrollbar,
+  tooltip, icons / picture box.
+- **Common controls (comctl32)**: TreeView, ListView (icon/small/list/
+  details) + header, TrackBar, UpDown, Rebar, HotKey, Animation,
+  DateTimePicker, MonthCal, IPAddress, Pager, ComboBoxEx.
+- **Extended**: SplitButton / DropDownButton, Expander, ToggleButton /
+  ToggleSwitch, AutoCompleteBox, SplitView / GridSplitter, Carousel,
+  DataGrid, ColorPicker, Dock panels, PropertyGrid, Shape, Timer.
+- **Dialogs**: MessageBox, InputBox, About, Font, Color, Open/Save
+  file, Find/Replace, Print, PageSetup, Folder browser.
+- **Shell** (`shell` feature): Desktop, Taskbar, Start menu, Tray +
+  clock, MDI client/children.
+- **Color schemes**: all 14 classic schemes — Classic, Standard, Brick,
+  Wheat, Marine, Sprouce, Plum, Rose, Storm, Desert, Eggplant,
+  StarsAndStripes, Pumpkin, Maple — with Win32 `SystemColors` token
+  names, pixel-verified against the scheme tables.
+
+![All 14 color schemes](captures/batch-f-schemes.png)
 
 ## Usage
 
+Not on crates.io yet; depend on it from git:
+
 ```toml
 [dependencies]
-gpui-98 = "0.1"
+gpui-98 = { git = "https://github.com/Samek86/gpui-98" }
 ```
 
 ```rust
@@ -57,21 +83,37 @@ fn main() {
 Labels use Win32 access-key syntax: `"&File"` and `"ファイル(&F)"`
 underline the key automatically.
 
-Run the gallery:
+### Samples
 
 ```sh
-cargo run --example gallery
+cargo run --example gallery                  # every control, paged
 cargo run --example explorer -- [start-dir]  # read-only Explorer clone
 ```
 
-Text renders grayscale-antialiased over the classic font stack
-(Tahoma, then MS UI Gothic / Gulim, 11px): similar glyphs, smooth
-edges, no subpixel fringe. The exact 1-bit bitmap texture is an
-opt-in: the `aliased-text` feature plus `gpui_98::init_aliased`
-(gallery: `--features aliased-text` and `GPUI98_ALIASED=1`). It needs
-a small patch to GPUI (`patches/gpui-aliased-text.patch`, vendored
-for this repository's builds); downstream apps add the same
-`[patch.crates-io]` entry to their workspace. See `docs/font.md`.
+The gallery pages through the whole inventory (core, comctl32,
+extended, dialogs, shell, schemes, date controls); the Explorer sample
+is a read-only file browser with tree, four view modes, address bar,
+history, and context menus.
+
+### Text rendering
+
+By default text renders grayscale-antialiased over the classic font
+stack (Tahoma, then MS UI Gothic / Gulim, 11px): similar glyphs, smooth
+edges, no subpixel fringe. That is a *similar-font* approximation, not
+the original bitmap texture — Latin glyphs are Tahoma rather than
+MS Sans Serif, and Microsoft fonts are referenced by name, never
+bundled.
+
+The exact 1-bit aliased bitmap texture is an explicit opt-in: the
+`aliased-text` feature plus `gpui_98::init_aliased` (gallery:
+`--features aliased-text` and `GPUI98_ALIASED=1`). It needs a small
+patch to GPUI (`patches/gpui-aliased-text.patch`, vendored under
+`vendor/gpui` for this repository's own builds). A patch declared here
+does not propagate to downstream crates, so applications using
+`aliased-text` must add the same `[patch.crates-io]` entry to their own
+workspace `Cargo.toml`; without the patch the feature does not compile,
+by design. See [docs/font.md](docs/font.md) for the full analysis and
+the downstream snippet.
 
 ## Design rules
 
@@ -86,21 +128,26 @@ for this repository's builds); downstream apps add the same
 
 ## Limitations
 
-By default glyph edges are grayscale-softened rather than aliased
-(the 1-bit texture is opt-in, above), Latin glyphs are Tahoma rather
-than MS Sans Serif, and Microsoft fonts (MS Sans Serif, MS UI
-Gothic, Gulim) are referenced by name, never bundled. See
-[docs/font.md](docs/font.md) for the full analysis.
+- Fonts are similar, not identical, by default (above); the 1-bit
+  texture is opt-in and needs the GPUI patch in your workspace.
+- Some controls are deliberately partial (e.g. no column drag-resize in
+  Header, no drag redocking in Dock, MDI minimize/maximize are
+  callbacks only); each is listed in
+  [docs/controls.md](docs/controls.md).
+- The Explorer sample is read-only by design: mutating operations stay
+  disabled.
 
 ## Credits
 
 Inspired by [Classic.Avalonia](https://github.com/BAndysc/Classic.Avalonia)
 and [AvaloniaVisualBasic6](https://github.com/BAndysc/AvaloniaVisualBasic6)
-by BAndysc (MIT); scheme values and the border-style inventory are
-ported from there. Bevel edge order follows the WPF Classic theme
-(MIT, .NET Foundation). Not affiliated with Microsoft; no Microsoft
-assets are included.
+by BAndysc (MIT) — thank you; scheme values and the border-style
+inventory are ported from there. Bevel edge order follows the WPF
+Classic theme (MIT, .NET Foundation). `vendor/gpui` is a trimmed,
+patched copy of the gpui 0.3.0 crate (Zed Industries, Apache-2.0; see
+`vendor/README.md`). Not affiliated with Microsoft.
 
 ## License
 
-MIT OR Apache-2.0.
+MIT OR Apache-2.0 (see `LICENSE-MIT` / `LICENSE-APACHE`).
+`vendor/gpui` remains Apache-2.0 under its own license file.

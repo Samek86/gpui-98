@@ -107,7 +107,7 @@ are thresholded, not a redrawn recreation. The only remaining
 intermediate grays in the scene are the radio-button circles (120px),
 which are shape rendering, not text.
 
-Windows home-PC verification (real Tahoma + MS UI Gothic, same
+Windows verification (real Tahoma + MS UI Gothic, same
 scene and regions, `captures/font-gray-windows.png` →
 `captures/font-aliased-windows.png`, 4x zooms alongside): fringe
 287/249/748/455/408/45/136 (menu/tabs/check-labels/list/input/OK/
