@@ -55,11 +55,17 @@ struct Gallery {
     timer_ticks: usize,
     ac_value: String,
     grid_rows: Vec<Vec<String>>,
+    prop_values: Vec<String>,
     // Batch D/E state
     dialog: usize,
     desktop_selected: Option<usize>,
-    start_open: bool,
     mdi_active: usize,
+    timer_shown: bool,
+    inputbox_value: String,
+    font_choice: gpui_98::FontChoice,
+    folder_selected: String,
+    mdi_positions: [(f32, f32); 2],
+    band_order: [usize; 2],
 }
 
 impl Gallery {
@@ -127,10 +133,16 @@ impl Gallery {
                     ]
                 })
                 .collect(),
+            prop_values: (0..60).map(|i| format!("値 {i}")).collect(),
             dialog: 0,
             desktop_selected: Some(0),
-            start_open: false,
             mdi_active: 0,
+            timer_shown: true,
+            inputbox_value: "新しいフォルダ".to_string(),
+            font_choice: gpui_98::FontChoice::default(),
+            folder_selected: "C:\\".to_string(),
+            mdi_positions: [(8.0, 8.0), (70.0, 44.0)],
+            band_order: [0, 1],
             scheme: Scheme::CLASSIC,
             scheme_index: 0,
             tab: 0,
@@ -791,10 +803,23 @@ impl Gallery {
             .flex()
             .flex_col()
             .gap(px(6.0))
-            .child(
-                Rebar::new(scheme)
-                    .child(
+            .child({
+                // Bands reorder when a gripper drag crosses a band.
+                let make_band = |which: usize| {
+                    let drop_weak = weak.clone();
+                    let on_drop =
+                        move |dy: f32, _: &mut gpui_98::kit::Window, cx: &mut gpui_98::kit::App| {
+                            let _ = drop_weak.update(cx, |g, cx| {
+                                if dy.abs() > 14.0 {
+                                    g.band_order.swap(0, 1);
+                                    g.status = "バンドを並べ替えました".into();
+                                }
+                                cx.notify();
+                            });
+                        };
+                    if which == 0 {
                         RebarBand::new("band1", scheme)
+                            .on_drop(on_drop)
                             .child(Label::new("アドレス:", scheme))
                             .child(
                                 ComboBoxEx::new("comboex", scheme)
@@ -816,10 +841,19 @@ impl Gallery {
                                             });
                                         }
                                     }),
-                            ),
-                    )
-                    .child(RebarBand::new("band2", scheme).child(Label::new("リンク", scheme))),
-            )
+                            )
+                            .into_any_element()
+                    } else {
+                        RebarBand::new("band2", scheme)
+                            .on_drop(on_drop)
+                            .child(Label::new("リンク", scheme))
+                            .into_any_element()
+                    }
+                };
+                Rebar::new(scheme)
+                    .child(make_band(self.band_order[0]))
+                    .child(make_band(self.band_order[1]))
+            })
             .child(
                 div()
                     .flex()
@@ -1160,19 +1194,42 @@ impl Gallery {
                                 scheme,
                             ))
                             .child(
-                                Timer::new("gallery-timer")
-                                    .interval_ms(1000)
-                                    .running(true)
-                                    .on_tick({
-                                        let weak = weak.clone();
-                                        move |_, cx| {
-                                            let _ = weak.update(cx, |g, cx| {
-                                                g.timer_ticks += 1;
-                                                cx.notify();
-                                            });
-                                        }
-                                    }),
-                            ),
+                                Button::new(
+                                    "timer-toggle",
+                                    if self.timer_shown {
+                                        "タイマーを外す"
+                                    } else {
+                                        "タイマーを付ける"
+                                    },
+                                    scheme,
+                                )
+                                .min_width(110.0)
+                                .on_click({
+                                    let weak = weak.clone();
+                                    move |_, cx| {
+                                        let _ = weak.update(cx, |g, cx| {
+                                            g.timer_shown = !g.timer_shown;
+                                            cx.notify();
+                                        });
+                                    }
+                                }),
+                            )
+                            .when(self.timer_shown, |d| {
+                                d.child(
+                                    Timer::new("gallery-timer")
+                                        .interval_ms(1000)
+                                        .running(true)
+                                        .on_tick({
+                                            let weak = weak.clone();
+                                            move |_, cx| {
+                                                let _ = weak.update(cx, |g, cx| {
+                                                    g.timer_ticks += 1;
+                                                    cx.notify();
+                                                });
+                                            }
+                                        }),
+                                )
+                            }),
                     ),
             )
             .child(
@@ -1383,7 +1440,7 @@ impl Gallery {
                                         .map(|i| {
                                             (
                                                 format!("プロパティ {i}"),
-                                                format!("値 {i}"),
+                                                self.prop_values[i].clone(),
                                                 i % 3 != 0,
                                             )
                                         })
@@ -1394,6 +1451,7 @@ impl Gallery {
                                     let weak = weak.clone();
                                     move |i, v, _, cx| {
                                         let _ = weak.update(cx, |g, cx| {
+                                            g.prop_values[i] = v.clone();
                                             g.status = format!("プロパティ {i} = {v}");
                                             cx.notify();
                                         });
@@ -1434,7 +1492,16 @@ impl Gallery {
                 "新しい名前を入力してください:",
                 scheme,
             )
-            .value("新しいフォルダ")
+            .value(self.inputbox_value.clone())
+            .on_change({
+                let weak = weak.clone();
+                move |v, _, cx| {
+                    let _ = weak.update(cx, |g, cx| {
+                        g.inputbox_value = v;
+                        cx.notify();
+                    });
+                }
+            })
             .on_ok({
                 let weak = weak.clone();
                 move |v, _, cx| {
@@ -1456,6 +1523,16 @@ impl Gallery {
             .on_ok(close.clone())
             .into_any_element(),
             2 => FontDialog::new("fontdlg", scheme)
+                .value(self.font_choice.clone())
+                .on_change({
+                    let weak = weak.clone();
+                    move |f, _, cx| {
+                        let _ = weak.update(cx, |g, cx| {
+                            g.font_choice = f;
+                            cx.notify();
+                        });
+                    }
+                })
                 .on_ok({
                     let weak = weak.clone();
                     move |f, _, cx| {
@@ -1580,6 +1657,16 @@ impl Gallery {
                             FolderNode::new("(D:)", "D:\\").icon(gpui_98::IconKind::Cd),
                         ]),
                 ])
+                .selected(self.folder_selected.clone())
+                .on_select({
+                    let weak = weak.clone();
+                    move |path, _, cx| {
+                        let _ = weak.update(cx, |g, cx| {
+                            g.folder_selected = path;
+                            cx.notify();
+                        });
+                    }
+                })
                 .on_ok({
                     let weak = weak.clone();
                     move |path, _, cx| {
@@ -1646,7 +1733,6 @@ impl Gallery {
                                     DesktopIcon::new("ネットワーク", gpui_98::IconKind::Network),
                                 ])
                                 .selected(self.desktop_selected)
-                                .height(168.0)
                                 .on_select({
                                     let weak = weak.clone();
                                     move |i, _, cx| {
@@ -1672,7 +1758,16 @@ impl Gallery {
                             MdiClient::new("mdi", scheme)
                                 .child(
                                     MdiChild::new("mdi1", "文書1 - メモ帳", scheme)
-                                        .position(8.0, 8.0)
+                                        .position(self.mdi_positions[0].0, self.mdi_positions[0].1)
+                                        .on_position_change({
+                                            let weak = weak.clone();
+                                            move |x, y, _, cx| {
+                                                let _ = weak.update(cx, |g, cx| {
+                                                    g.mdi_positions[0] = (x, y);
+                                                    cx.notify();
+                                                });
+                                            }
+                                        })
                                         .size(220.0, 110.0)
                                         .active(self.mdi_active == 0)
                                         .on_activate({
@@ -1688,7 +1783,16 @@ impl Gallery {
                                 )
                                 .child(
                                     MdiChild::new("mdi2", "文書2 - メモ帳", scheme)
-                                        .position(70.0, 44.0)
+                                        .position(self.mdi_positions[1].0, self.mdi_positions[1].1)
+                                        .on_position_change({
+                                            let weak = weak.clone();
+                                            move |x, y, _, cx| {
+                                                let _ = weak.update(cx, |g, cx| {
+                                                    g.mdi_positions[1] = (x, y);
+                                                    cx.notify();
+                                                });
+                                            }
+                                        })
                                         .size(220.0, 110.0)
                                         .active(self.mdi_active == 1)
                                         .on_activate({
@@ -1709,105 +1813,51 @@ impl Gallery {
                     ),
             )
             .child(
-                div()
-                    .relative()
-                    .flex()
-                    .flex_col()
-                    .when(self.start_open, |d| {
-                        d.child(
-                            div().flex().child(
-                                StartMenu::new("startmenu", scheme)
-                                    .banner("Windows 98")
-                                    .items(vec![
-                                        StartMenuItem::new(
-                                            "programs",
-                                            "プログラム",
-                                            gpui_98::IconKind::Folder,
-                                        ),
-                                        StartMenuItem::new(
-                                            "documents",
-                                            "最近使ったファイル",
-                                            gpui_98::IconKind::Document,
-                                        ),
-                                        StartMenuItem::new(
-                                            "settings",
-                                            "設定",
-                                            gpui_98::IconKind::Settings,
-                                        ),
-                                        StartMenuItem::new(
-                                            "find",
-                                            "検索",
-                                            gpui_98::IconKind::Search,
-                                        ),
-                                        StartMenuItem::new(
-                                            "help",
-                                            "ヘルプ",
-                                            gpui_98::IconKind::Help,
-                                        ),
-                                        StartMenuItem::new(
-                                            "run",
-                                            "ファイル名を指定して実行",
-                                            gpui_98::IconKind::Play,
-                                        ),
-                                        StartMenuItem::separator(),
-                                        StartMenuItem::new(
-                                            "shutdown",
-                                            "Windows の終了",
-                                            gpui_98::IconKind::Stop,
-                                        ),
-                                    ])
-                                    .on_select({
-                                        let weak = weak.clone();
-                                        move |id, _, cx| {
-                                            let _ = weak.update(cx, |g, cx| {
-                                                g.start_open = false;
-                                                g.status = format!("スタート: {id}");
-                                                cx.notify();
-                                            });
-                                        }
-                                    })
-                                    .on_close({
-                                        let weak = weak.clone();
-                                        move |_, cx| {
-                                            let _ = weak.update(cx, |g, cx| {
-                                                g.start_open = false;
-                                                cx.notify();
-                                            });
-                                        }
-                                    }),
-                            ),
-                        )
+                Taskbar::new("taskbar", scheme)
+                    .tasks(vec![
+                        TaskItem::new("gpui-98 ギャラリー").icon(gpui_98::IconKind::Computer),
+                        TaskItem::new("メモ帳").icon(gpui_98::IconKind::Document),
+                    ])
+                    .active_task(Some(0))
+                    .clock("午後 3:24")
+                    .tray_icons(vec![gpui_98::IconKind::Music, gpui_98::IconKind::Network])
+                    .start_banner("Windows 98")
+                    .start_menu(vec![
+                        StartMenuItem::new("programs", "プログラム", gpui_98::IconKind::Folder),
+                        StartMenuItem::new(
+                            "documents",
+                            "最近使ったファイル",
+                            gpui_98::IconKind::Document,
+                        ),
+                        StartMenuItem::new("settings", "設定", gpui_98::IconKind::Settings),
+                        StartMenuItem::new("find", "検索", gpui_98::IconKind::Search),
+                        StartMenuItem::new("help", "ヘルプ", gpui_98::IconKind::Help),
+                        StartMenuItem::new(
+                            "run",
+                            "ファイル名を指定して実行",
+                            gpui_98::IconKind::Play,
+                        ),
+                        StartMenuItem::separator(),
+                        StartMenuItem::new("shutdown", "Windows の終了", gpui_98::IconKind::Stop),
+                    ])
+                    .on_start_select({
+                        let weak = weak.clone();
+                        move |id, _, cx| {
+                            let _ = weak.update(cx, |g, cx| {
+                                g.status = format!("スタート: {id}");
+                                cx.notify();
+                            });
+                        }
                     })
-                    .child(
-                        Taskbar::new("taskbar", scheme)
-                            .tasks(vec![
-                                TaskItem::new("gpui-98 ギャラリー")
-                                    .icon(gpui_98::IconKind::Computer),
-                                TaskItem::new("メモ帳").icon(gpui_98::IconKind::Document),
-                            ])
-                            .active_task(Some(0))
-                            .clock("午後 3:24")
-                            .tray_icons(vec![gpui_98::IconKind::Music, gpui_98::IconKind::Network])
-                            .start_open(self.start_open)
-                            .on_start({
-                                let weak = weak.clone();
-                                move |_, cx| {
-                                    let _ = weak.update(cx, |g, cx| {
-                                        g.start_open = !g.start_open;
-                                        cx.notify();
-                                    });
-                                }
-                            })
-                            .on_task({
-                                let weak = weak.clone();
-                                move |i, _, cx| {
-                                    let _ = weak.update(cx, |g, cx| {
-                                        g.status = format!("タスク {i}");
-                                        cx.notify();
-                                    });
-                                }
-                            }),
-                    ),
+                    .on_task({
+                        let weak = weak.clone();
+                        move |i, _, cx| {
+                            let _ = weak.update(cx, |g, cx| {
+                                g.status = format!("タスク {i}");
+                                cx.notify();
+                            });
+                        }
+                    }),
             )
             .into_any_element()
     }
