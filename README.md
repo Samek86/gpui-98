@@ -90,6 +90,9 @@ underline the key automatically.
 ```sh
 cargo run --example gallery                  # every control, paged
 cargo run --example explorer -- [start-dir]  # working Explorer clone
+cargo run --example minesweeper              # playable Minesweeper
+cargo run --example notepad -- [file]        # working Notepad
+cargo run --example desktop                  # desktop shell demo
 ```
 
 The gallery pages through the whole inventory (core, comctl32,
@@ -98,8 +101,19 @@ is a working file browser with tree, four view modes, address bar,
 history, and context menus: copy/cut/paste (Ctrl+C/X/V), inline
 rename (F2), new folder, delete to the recycle bin/trash after
 confirmation, and drag-and-drop onto tree or list folders (move,
-Ctrl for copy) all operate on real files. The sample UI is in
-Japanese, as in the screenshots above.
+Ctrl for copy) all operate on real files. Minesweeper is fully
+playable (LED counters, smiley, three difficulties, flag/question
+marks, both-buttons chord, first click always safe); Notepad opens
+and saves real files through the classic file dialog, with
+find/replace, word wrap, a line/column status bar, and the font
+dialog applied to the editor; the desktop demo puts the shell
+pieces together — teal desktop icons, taskbar with start menu and
+clock, and draggable mini windows. The sample UI is in Japanese,
+as in the screenshots above.
+
+![Desktop shell demo](captures/desktop.png)
+
+![Minesweeper sample](captures/minesweeper.png)
 
 ### Text rendering
 

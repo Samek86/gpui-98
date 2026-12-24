@@ -91,6 +91,9 @@ fn main() {
 ```sh
 cargo run --example gallery                  # 모든 컨트롤을 페이지로
 cargo run --example explorer -- [start-dir]  # 실사용 탐색기
+cargo run --example minesweeper              # 플레이 가능한 지뢰찾기
+cargo run --example notepad -- [file]        # 실사용 메모장
+cargo run --example desktop                  # 바탕화면 셸 데모
 ```
 
 갤러리는 인벤토리 전체(코어, comctl32, 확장, 대화상자, 셸, 스킴,
@@ -98,8 +101,18 @@ cargo run --example explorer -- [start-dir]  # 실사용 탐색기
 보기 모드, 주소창, 히스토리, 컨텍스트 메뉴를 갖춘 실사용 파일
 브라우저입니다. 복사/잘라내기/붙여넣기(Ctrl+C/X/V), 인라인 이름
 변경(F2), 새 폴더, 확인 후 휴지통 삭제, 트리/목록 폴더로의 드래그
-앤 드롭(이동, Ctrl이면 복사)이 실제 파일에 동작합니다. 샘플 UI는
-위 스크린샷처럼 일본어입니다.
+앤 드롭(이동, Ctrl이면 복사)이 실제 파일에 동작합니다.
+지뢰찾기는 LED 카운터, 스마일 버튼, 3단계 난이도, 깃발/? 표시,
+양쪽 클릭, 첫 클릭 안전까지 실제로 플레이할 수 있습니다.
+메모장은 클래식 파일 다이얼로그로 실제 파일을 열고 저장하며,
+찾기/바꾸기, 줄바꿈, 행/열 상태바, 폰트 다이얼로그 적용까지
+동작합니다. 바탕화면 데모는 청록 데스크톱 아이콘, 시작 메뉴와
+시계가 있는 작업 표시줄, 드래그 가능한 미니 창으로 셸 부품을
+조합한 것입니다. 샘플 UI는 위 스크린샷처럼 일본어입니다.
+
+![바탕화면 셸 데모](captures/desktop.png)
+
+![지뢰찾기 샘플](captures/minesweeper.png)
 
 ### 텍스트 렌더링
 

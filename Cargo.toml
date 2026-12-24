@@ -55,3 +55,12 @@ unsafe_code = "forbid"
 
 [lints.clippy]
 all = "warn"
+
+[[example]]
+name = "minesweeper"
+
+[[example]]
+name = "notepad"
+
+[[example]]
+name = "desktop"
