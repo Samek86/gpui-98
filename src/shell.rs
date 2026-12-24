@@ -1,9 +1,10 @@
 //! The Win98 shell pieces (`shell` feature): MDI client/children, desktop
 //! icons, taskbar with tray, and the start menu. All are `RenderOnce`
 //! builders; transient state (drag offsets, menu highlight) lives in
-//! keyed element state and results leave through callbacks. The start
-//! menu is rendered conditionally by the caller (above the taskbar) and
-//! asks to be closed through `on_close` on Esc / outside click.
+//! keyed element state and results leave through callbacks. Giving
+//! [`Taskbar`] start-menu items makes it own the menu: the start
+//! button toggles it, it renders above the taskbar, and Esc / outside
+//! click close it. [`StartMenu`] also remains usable standalone.
 
 use std::rc::Rc;
 
@@ -74,9 +75,12 @@ impl RenderOnce for MdiClient {
 
 struct MdiChildState {
     offset: (f32, f32),
+    last_prop: (f32, f32),
     /// (mouse position, offset at grab) while the caption is dragged.
     drag: Option<(Point<Pixels>, (f32, f32))>,
 }
+
+pub type PositionHandler = Rc<dyn Fn(f32, f32, &mut Window, &mut App)>;
 
 /// One MDI child window: small caption (navy gradient when active, gray
 /// when not), caption buttons, raised frame. Dragging the caption moves
@@ -94,6 +98,7 @@ pub struct MdiChild {
     on_activate: Option<ClickHandler>,
     on_minimize: Option<ClickHandler>,
     on_maximize: Option<ClickHandler>,
+    on_position_change: Option<PositionHandler>,
     children: Vec<AnyElement>,
 }
 
@@ -111,6 +116,7 @@ impl MdiChild {
             on_activate: None,
             on_minimize: None,
             on_maximize: None,
+            on_position_change: None,
             children: Vec::new(),
         }
     }
@@ -118,7 +124,9 @@ impl MdiChild {
         self.active = active;
         self
     }
-    /// Initial offset inside the client area (read once).
+    /// Controlled offset inside the client area: external changes
+    /// move the child, caption drags report through
+    /// `on_position_change`.
     pub fn position(mut self, x: f32, y: f32) -> Self {
         self.position = (x, y);
         self
@@ -142,6 +150,13 @@ impl MdiChild {
     }
     pub fn on_maximize(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_maximize = Some(Rc::new(f));
+        self
+    }
+    pub fn on_position_change(
+        mut self,
+        f: impl Fn(f32, f32, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_position_change = Some(Rc::new(f));
         self
     }
 }
@@ -229,9 +244,22 @@ impl RenderOnce for MdiChild {
         let state =
             window.use_keyed_state((self.id.clone(), "state"), cx, move |_, _| MdiChildState {
                 offset: initial,
+                last_prop: initial,
                 drag: None,
             });
-        let offset = state.read(cx).offset;
+        // Controlled position: adopt external changes (not while the
+        // user is dragging, when the prop is our own echo).
+        if state.read(cx).last_prop != self.position && state.read(cx).drag.is_none() {
+            let position = self.position;
+            state.update(cx, |s, _| {
+                s.offset = position;
+                s.last_prop = position;
+            });
+        }
+        let (offset, dragging) = {
+            let s = state.read(cx);
+            (s.offset, s.drag.is_some())
+        };
         let (caption_from, caption_to, caption_text) = if self.active {
             (
                 scheme.active_caption,
@@ -255,9 +283,39 @@ impl RenderOnce for MdiChild {
         let down_activate = activate.clone();
         let caption_activate = activate.clone();
         let down_state = state.clone();
-        let move_state = state.clone();
-        let up_state = state.clone();
-        let out_state = state.clone();
+        let on_position_change = self.on_position_change;
+        // Shared with the capture overlay: caption dragging keeps
+        // tracking outside the child and ends on mouse-up anywhere.
+        let move_handler: crate::common::DragMoveHandler = {
+            let move_state = state.clone();
+            let move_handler_cb = on_position_change.clone();
+            Rc::new(move |event, window, cx| {
+                if event.pressed_button != Some(MouseButton::Left) {
+                    return;
+                }
+                let drag = move_state.read(cx).drag;
+                if let Some((grab, start)) = drag {
+                    let delta = event.position - grab;
+                    let offset = (
+                        (start.0 + f32::from(delta.x)).max(0.0),
+                        (start.1 + f32::from(delta.y)).max(0.0),
+                    );
+                    update(&move_state, cx, |s| {
+                        s.offset = offset;
+                        s.last_prop = offset;
+                    });
+                    if let Some(f) = &move_handler_cb {
+                        f(offset.0, offset.1, window, cx);
+                    }
+                }
+            })
+        };
+        let up_handler: ClickHandler = {
+            let up_state = state.clone();
+            Rc::new(move |_, cx| update(&up_state, cx, |s| s.drag = None))
+        };
+        let overlay_move = move_handler.clone();
+        let overlay_up = up_handler.clone();
         let child = base_font(scheme)
             .id(self.id.clone())
             .absolute()
@@ -272,26 +330,9 @@ impl RenderOnce for MdiChild {
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 down_activate(window, cx);
             })
-            .on_mouse_move(move |event, _, cx| {
-                if event.pressed_button != Some(MouseButton::Left) {
-                    return;
-                }
-                let drag = move_state.read(cx).drag;
-                if let Some((grab, start)) = drag {
-                    let delta = event.position - grab;
-                    update(&move_state, cx, |s| {
-                        s.offset = (
-                            (start.0 + f32::from(delta.x)).max(0.0),
-                            (start.1 + f32::from(delta.y)).max(0.0),
-                        );
-                    });
-                }
-            })
-            .on_mouse_up(MouseButton::Left, move |_, _, cx| {
-                update(&up_state, cx, |s| s.drag = None);
-            })
-            .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
-                update(&out_state, cx, |s| s.drag = None);
+            .on_mouse_move(move |event, window, cx| move_handler(event, window, cx))
+            .on_mouse_up(MouseButton::Left, move |_, window, cx| {
+                up_handler(window, cx)
             })
             .child(
                 div()
@@ -350,7 +391,15 @@ impl RenderOnce for MdiChild {
                     .p(px(metrics::WINDOW_PADDING))
                     .children(self.children),
             )
-            .child(bevel_overlay(BevelStyle::Raised, scheme));
+            .child(bevel_overlay(BevelStyle::Raised, scheme))
+            .when(dragging, |d| {
+                d.child(crate::common::drag_overlay(
+                    (self.id.clone(), "capture").into(),
+                    window,
+                    overlay_move,
+                    overlay_up,
+                ))
+            });
         // The active child paints above its siblings.
         if active {
             gpui_kit::deferred(child).into_any_element()
@@ -415,7 +464,8 @@ impl Desktop {
         self.selected = selected;
         self
     }
-    /// Column height used for wrapping and left/right key steps.
+    /// Fallback column height for the first frame; once laid out,
+    /// the actual container height governs wrapping and key steps.
     pub fn height(mut self, height: f32) -> Self {
         self.height = height;
         self
@@ -450,7 +500,18 @@ impl RenderOnce for Desktop {
         let focus = focus_handle(&self.id, window, cx);
         let focused = focus.is_focused(window);
         let count = self.icons.len();
-        let rows = ((self.height / metrics::DESKTOP_ICON_CELL_H).floor() as usize).max(1);
+        // Rows per column from the measured container height (the
+        // height prop is only the first-frame fallback).
+        let bounds_state =
+            window.use_keyed_state((self.id.clone(), "bounds"), cx, |_, _| Bounds::default());
+        let measured_h = f32::from(bounds_state.read(cx).size.height);
+        let column_h = if measured_h > 0.0 {
+            (measured_h - 8.0).max(metrics::DESKTOP_ICON_CELL_H)
+        } else {
+            self.height
+        };
+        let rows = ((column_h / metrics::DESKTOP_ICON_CELL_H).floor() as usize).max(1);
+        let capture_bounds = bounds_state.clone();
         let on_select = self.on_select;
         let on_open = self.on_open;
         let cells: Vec<AnyElement> = self
@@ -507,7 +568,7 @@ impl RenderOnce for Desktop {
         let key_select = on_select.clone();
         let key_open = on_open.clone();
         base_font(scheme)
-            .id(self.id)
+            .id(self.id.clone())
             .relative()
             .flex_1()
             .size_full()
@@ -519,6 +580,27 @@ impl RenderOnce for Desktop {
             .content_start()
             .overflow_hidden()
             .track_focus(&focus.tab_index(0).tab_stop(true))
+            .child(
+                canvas(
+                    move |bounds, _, cx| {
+                        let changed = {
+                            let old = *capture_bounds.read(cx);
+                            (f32::from(old.size.height) - f32::from(bounds.size.height)).abs() > 0.5
+                        };
+                        if changed {
+                            capture_bounds.update(cx, |b, cx| {
+                                *b = bounds;
+                                cx.notify();
+                            });
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            )
             .on_key_down(move |event, window, cx| {
                 if count == 0 {
                     return;
@@ -663,6 +745,20 @@ fn flag_art() -> AnyElement {
     .into_any_element()
 }
 
+struct TaskbarState {
+    start_open: bool,
+    last_prop_open: bool,
+    initialized: bool,
+}
+
+/// Taskbar with start button, task buttons and tray. When
+/// `start_menu` items are given, the taskbar owns the start menu:
+/// the start button toggles it, it renders anchored above the
+/// taskbar's left edge, Esc / outside click close it, and choosing
+/// an item closes it and reports through `on_start_select`.
+/// `start_open` then acts as a controlled override (external changes
+/// open/close it); without items it only drives the pressed look and
+/// `on_start` is the caller's cue to render a menu itself.
 #[derive(IntoElement)]
 pub struct Taskbar {
     id: ElementId,
@@ -672,7 +768,10 @@ pub struct Taskbar {
     clock: String,
     tray_icons: Vec<IconKind>,
     start_open: bool,
+    start_menu: Vec<StartMenuItem>,
+    start_banner: String,
     on_start: Option<ClickHandler>,
+    on_start_select: Option<StringHandler>,
     on_task: Option<SelectHandler>,
 }
 
@@ -686,7 +785,10 @@ impl Taskbar {
             clock: String::new(),
             tray_icons: Vec::new(),
             start_open: false,
+            start_menu: Vec::new(),
+            start_banner: "gpui-98".to_string(),
             on_start: None,
+            on_start_select: None,
             on_task: None,
         }
     }
@@ -707,12 +809,27 @@ impl Taskbar {
         self
     }
     /// Start button pressed state while the start menu is open.
+    /// With `start_menu` items set, external changes also open or
+    /// close the built-in menu.
     pub fn start_open(mut self, start_open: bool) -> Self {
         self.start_open = start_open;
         self
     }
+    /// Items for the built-in start menu (empty = no built-in menu).
+    pub fn start_menu(mut self, items: Vec<StartMenuItem>) -> Self {
+        self.start_menu = items;
+        self
+    }
+    pub fn start_banner(mut self, banner: impl Into<String>) -> Self {
+        self.start_banner = banner.into();
+        self
+    }
     pub fn on_start(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_start = Some(Rc::new(f));
+        self
+    }
+    pub fn on_start_select(mut self, f: impl Fn(String, &mut Window, &mut App) + 'static) -> Self {
+        self.on_start_select = Some(Rc::new(f));
         self
     }
     pub fn on_task(mut self, f: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
@@ -724,9 +841,27 @@ impl Taskbar {
 impl RenderOnce for Taskbar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = self.scheme;
-        let _ = (window, cx);
+        let has_menu = !self.start_menu.is_empty();
+        let state = window.use_keyed_state((self.id.clone(), "state"), cx, |_, _| TaskbarState {
+            start_open: false,
+            last_prop_open: false,
+            initialized: false,
+        });
+        if has_menu {
+            let prop = self.start_open;
+            state.update(cx, |s, _| {
+                if !s.initialized || s.last_prop_open != prop {
+                    s.start_open = prop;
+                    s.last_prop_open = prop;
+                    s.initialized = true;
+                }
+            });
+        }
+        let menu_open = has_menu && state.read(cx).start_open;
+        let start_pressed = if has_menu { menu_open } else { self.start_open };
         let on_start = self.on_start;
         let on_task = self.on_task;
+        let toggle_state = state.clone();
         let start_button = div()
             .id((self.id.clone(), "start"))
             .relative()
@@ -740,13 +875,20 @@ impl RenderOnce for Taskbar {
             .gap(px(4.0))
             .pl(px(6.0))
             .on_click(move |_, window, cx| {
+                if has_menu {
+                    // last_prop_open tracks the prop only; internal
+                    // toggles must not look like external changes.
+                    update(&toggle_state, cx, |s| {
+                        s.start_open = !s.start_open;
+                    });
+                }
                 if let Some(f) = &on_start {
                     f(window, cx);
                 }
             })
             .child(
                 div()
-                    .when(self.start_open, |d| {
+                    .when(start_pressed, |d| {
                         d.pl(px(metrics::PRESSED_OFFSET))
                             .pt(px(metrics::PRESSED_OFFSET))
                     })
@@ -758,7 +900,7 @@ impl RenderOnce for Taskbar {
                     .child(Label::new("スタート", scheme).bold(true)),
             )
             .child(bevel_overlay(
-                if self.start_open {
+                if start_pressed {
                     BevelStyle::RaisedPressed
                 } else {
                     BevelStyle::Raised
@@ -816,8 +958,40 @@ impl RenderOnce for Taskbar {
                     .into_any_element()
             })
             .collect();
+        let start_menu = if menu_open {
+            let close_state = state.clone();
+            let select_state = state.clone();
+            let on_start_select = self.on_start_select.clone();
+            Some(
+                div()
+                    .absolute()
+                    .left_0()
+                    .bottom(px(metrics::TASKBAR_HEIGHT))
+                    .child(
+                        StartMenu::new((self.id.clone(), "start-menu"), scheme)
+                            .items(self.start_menu.clone())
+                            .banner(self.start_banner.clone())
+                            .on_close(move |_, cx| {
+                                update(&close_state, cx, |s| {
+                                    s.start_open = false;
+                                });
+                            })
+                            .on_select(move |id, window, cx| {
+                                update(&select_state, cx, |s| {
+                                    s.start_open = false;
+                                });
+                                if let Some(f) = &on_start_select {
+                                    f(id, window, cx);
+                                }
+                            }),
+                    )
+                    .into_any_element(),
+            )
+        } else {
+            None
+        };
         base_font(scheme)
-            .id(self.id)
+            .id(self.id.clone())
             .relative()
             .h(px(metrics::TASKBAR_HEIGHT))
             .w_full()
@@ -856,6 +1030,7 @@ impl RenderOnce for Taskbar {
                     .children(task_buttons),
             )
             .child(Tray::new(scheme).icons(self.tray_icons).clock(self.clock))
+            .children(start_menu)
     }
 }
 
@@ -917,10 +1092,12 @@ struct StartMenuState {
     highlight: Option<usize>,
 }
 
-/// The start menu popup. The caller renders it conditionally (typically
-/// anchored above the start button) and removes it when `on_select` or
-/// `on_close` fires. Esc and outside clicks call `on_close`; arrow keys
-/// move the highlight, Enter chooses, access keys choose directly.
+/// The start menu popup. Prefer [`Taskbar::start_menu`], which owns
+/// toggling, placement above the taskbar and closing; standalone use
+/// renders it conditionally and removes it when `on_select` or
+/// `on_close` fires. Esc and outside clicks call `on_close`; arrow
+/// keys move the highlight, Enter chooses, access keys choose
+/// directly.
 #[derive(IntoElement)]
 pub struct StartMenu {
     id: ElementId,

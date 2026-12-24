@@ -317,6 +317,354 @@ fn handle_key(
     }
 }
 
+type HoverHandler = Rc<dyn Fn(usize, &mut App)>;
+type ChooseHandler = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+type DismissHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// The dropdown surface shared by the menu bar, context menus and
+/// [`MenuPopup`]: raised bevel, check column, navy highlight,
+/// separators, and outside-click dismissal that consumes the click.
+#[allow(clippy::too_many_arguments)]
+fn menu_content(
+    id: ElementId,
+    scheme: Scheme,
+    items: Vec<MenuItem>,
+    highlight: Option<usize>,
+    on_hover: HoverHandler,
+    on_choose: ChooseHandler,
+    on_dismiss: DismissHandler,
+) -> AnyElement {
+    let rows: Vec<AnyElement> =
+        items
+            .into_iter()
+            .enumerate()
+            .map(|(ii, item)| {
+                if item.separator {
+                    return div()
+                        .relative()
+                        .h(px(7.0))
+                        .mx(px(2.0))
+                        .child(
+                            div()
+                                .absolute()
+                                .top(px(3.0))
+                                .left_0()
+                                .w_full()
+                                .h(px(1.0))
+                                .bg(scheme.control_dark),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .top(px(4.0))
+                                .left_0()
+                                .w_full()
+                                .h(px(1.0))
+                                .bg(scheme.control_light_light),
+                        )
+                        .into_any_element();
+                }
+                let hover = on_hover.clone();
+                let choose = on_choose.clone();
+                let disabled = item.disabled;
+                let is_highlighted = highlight == Some(ii) && !disabled;
+                div()
+                    .id((id.clone(), format!("row-{ii}")))
+                    .h(px(metrics::MENU_ITEM_HEIGHT))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .pr(px(16.0))
+                    .when(is_highlighted, |d| d.bg(scheme.menu_highlight))
+                    .when(!disabled, |d| {
+                        d.on_hover(move |hovered, _, cx| {
+                            if *hovered {
+                                hover(ii, cx);
+                            }
+                        })
+                        .on_click(move |_, window, cx| choose(ii, window, cx))
+                    })
+                    .child(
+                        div()
+                            .w(px(metrics::MENU_CHECK_WIDTH))
+                            .flex()
+                            .justify_center()
+                            .when(item.checked, |d| {
+                                d.child(Label::new("✓", scheme).color(if is_highlighted {
+                                    scheme.highlight_text
+                                } else {
+                                    scheme.menu_text
+                                }))
+                            }),
+                    )
+                    .child(Label::new(item.label, scheme).disabled(disabled).color(
+                        if is_highlighted {
+                            scheme.highlight_text
+                        } else {
+                            scheme.menu_text
+                        },
+                    ))
+                    .into_any_element()
+            })
+            .collect();
+    div()
+        .id((id, "content"))
+        .relative()
+        .min_w(px(180.0))
+        .bg(scheme.menu)
+        .p(px(2.0))
+        .flex()
+        .flex_col()
+        .font_family(FONT_FAMILY)
+        .text_size(px(metrics::FONT_SIZE))
+        .on_mouse_down_out(move |_, window, cx| {
+            // Win98: clicking elsewhere dismisses the menu and the
+            // click is consumed (the control below is not pressed).
+            on_dismiss(window, cx);
+            cx.stop_propagation();
+        })
+        .children(rows)
+        .child(bevel_overlay(BevelStyle::Raised, scheme))
+        .into_any_element()
+}
+
+#[derive(Default)]
+struct MenuPopupState {
+    highlight: Option<usize>,
+    was_open: bool,
+}
+
+#[derive(Default)]
+struct MenuPopupData {
+    open: bool,
+    items: Vec<MenuItem>,
+    on_select: Option<MenuSelectHandler>,
+    on_open_change: Option<crate::common::OpenChangeHandler>,
+}
+
+/// A standalone classic menu popup anchored under its trigger (the
+/// children). Open state is controlled by the caller: toggle it from
+/// the trigger's click / key handler and pass it back through
+/// [`MenuPopup::open`]; Esc, outside click (consumed), arrow keys,
+/// Enter/Space and access keys are handled here and reported through
+/// `on_open_change` / `on_select`. This is the reusable popup behind
+/// split/dropdown buttons and context menus.
+#[derive(IntoElement)]
+pub struct MenuPopup {
+    id: ElementId,
+    scheme: Scheme,
+    items: Vec<MenuItem>,
+    open: bool,
+    anchor: Anchor,
+    on_select: Option<MenuSelectHandler>,
+    on_open_change: Option<crate::common::OpenChangeHandler>,
+    children: Vec<AnyElement>,
+}
+
+impl MenuPopup {
+    pub fn new(id: impl Into<ElementId>, scheme: Scheme) -> Self {
+        Self {
+            id: id.into(),
+            scheme,
+            items: Vec::new(),
+            open: false,
+            anchor: Anchor::TopLeft,
+            on_select: None,
+            on_open_change: None,
+            children: Vec::new(),
+        }
+    }
+    pub fn items(mut self, items: Vec<MenuItem>) -> Self {
+        self.items = items;
+        self
+    }
+    pub fn open(mut self, open: bool) -> Self {
+        self.open = open;
+        self
+    }
+    pub fn anchor(mut self, anchor: Anchor) -> Self {
+        self.anchor = anchor;
+        self
+    }
+    pub fn on_select(mut self, f: impl Fn(String, &mut Window, &mut App) + 'static) -> Self {
+        self.on_select = Some(Rc::new(f));
+        self
+    }
+    pub fn on_open_change(mut self, f: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
+        self.on_open_change = Some(Rc::new(f));
+        self
+    }
+}
+
+impl gpui_kit::ParentElement for MenuPopup {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+impl RenderOnce for MenuPopup {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let scheme = self.scheme;
+        let state = window.use_keyed_state((self.id.clone(), "popup-state"), cx, |_, _| {
+            MenuPopupState::default()
+        });
+        let data: Rc<RefCell<MenuPopupData>> = window
+            .use_keyed_state((self.id.clone(), "popup-data"), cx, |_, _| {
+                Rc::new(RefCell::new(MenuPopupData::default()))
+            })
+            .read(cx)
+            .clone();
+        {
+            let mut d = data.borrow_mut();
+            d.open = self.open;
+            d.items = self.items.clone();
+            d.on_select = self.on_select.clone();
+            d.on_open_change = self.on_open_change.clone();
+        }
+        // Highlight the first selectable item when the popup opens.
+        let highlight = state.update(cx, |s, _| {
+            if self.open && !s.was_open {
+                s.highlight = first_selectable(&self.items);
+            }
+            if !self.open {
+                s.highlight = None;
+            }
+            s.was_open = self.open;
+            s.highlight
+        });
+        // Keyboard handling while open, intercepted so it works no
+        // matter which control holds focus (the trigger button does).
+        let _subscription: Entity<Subscription> =
+            window.use_keyed_state((self.id.clone(), "popup-keys"), cx, |_, cx| {
+                let state = state.clone();
+                let data = data.clone();
+                cx.intercept_keystrokes(move |event, window, cx| {
+                    let ks = &event.keystroke;
+                    if ks.modifiers.control || ks.modifiers.alt || ks.modifiers.platform {
+                        return;
+                    }
+                    let (open, items, on_select, on_open_change) = {
+                        let d = data.borrow();
+                        (
+                            d.open,
+                            d.items.clone(),
+                            d.on_select.clone(),
+                            d.on_open_change.clone(),
+                        )
+                    };
+                    if !open {
+                        return;
+                    }
+                    let close = |window: &mut Window, cx: &mut App| {
+                        if let Some(f) = &on_open_change {
+                            f(false, window, cx);
+                        }
+                    };
+                    let choose = |ii: usize, window: &mut Window, cx: &mut App| {
+                        if let Some(item) = items.get(ii)
+                            && item.selectable()
+                        {
+                            let id = item.id.clone();
+                            close(window, cx);
+                            if let Some(f) = &on_select {
+                                f(id, window, cx);
+                            }
+                        }
+                    };
+                    match ks.key.as_str() {
+                        "escape" => {
+                            close(window, cx);
+                            cx.stop_propagation();
+                        }
+                        "down" | "up" => {
+                            let dir = if ks.key == "down" { 1 } else { -1 };
+                            let cur = state.read(cx).highlight;
+                            let next = step_selectable(&items, cur, dir);
+                            state.update(cx, |s, cx| {
+                                s.highlight = next;
+                                cx.notify();
+                            });
+                            cx.stop_propagation();
+                        }
+                        "enter" | "space" => {
+                            if let Some(ii) = state.read(cx).highlight {
+                                choose(ii, window, cx);
+                            } else {
+                                close(window, cx);
+                            }
+                            cx.stop_propagation();
+                        }
+                        _ => {
+                            let Some(ch) = ks
+                                .key
+                                .chars()
+                                .next()
+                                .filter(|_| ks.key.chars().count() == 1)
+                            else {
+                                return;
+                            };
+                            let ch = ch.to_lowercase().next().unwrap_or(ch);
+                            if let Some(ii) = items.iter().position(|i| {
+                                i.selectable() && access_key::parse(&i.label).key == Some(ch)
+                            }) {
+                                choose(ii, window, cx);
+                                cx.stop_propagation();
+                            }
+                        }
+                    }
+                })
+            });
+
+        let trigger = div()
+            .id((self.id.clone(), "trigger"))
+            .children(self.children);
+        let mut popup = Popup::new((self.id.clone(), "popup"), trigger).anchor(self.anchor);
+        if self.open {
+            let hover_state = state.clone();
+            let on_hover: HoverHandler = Rc::new(move |ii, cx| {
+                hover_state.update(cx, |s, cx| {
+                    if s.highlight != Some(ii) {
+                        s.highlight = Some(ii);
+                        cx.notify();
+                    }
+                });
+            });
+            let items = self.items.clone();
+            let on_select = self.on_select.clone();
+            let on_open_change = self.on_open_change.clone();
+            let on_choose: ChooseHandler = Rc::new(move |ii, window, cx| {
+                if let Some(item) = items.get(ii)
+                    && item.selectable()
+                {
+                    let id = item.id.clone();
+                    if let Some(f) = &on_open_change {
+                        f(false, window, cx);
+                    }
+                    if let Some(f) = &on_select {
+                        f(id, window, cx);
+                    }
+                }
+            });
+            let dismiss_change = self.on_open_change.clone();
+            let on_dismiss: DismissHandler = Rc::new(move |window, cx| {
+                if let Some(f) = &dismiss_change {
+                    f(false, window, cx);
+                }
+            });
+            popup = popup.content(menu_content(
+                self.id.clone(),
+                scheme,
+                self.items,
+                highlight,
+                on_hover,
+                on_choose,
+                on_dismiss,
+            ));
+        }
+        popup
+    }
+}
+
 impl RenderOnce for MenuBar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = self.scheme;
@@ -367,7 +715,6 @@ impl RenderOnce for MenuBar {
             let s = state.read(cx);
             (s.open, s.highlight)
         };
-        let on_select = self.on_select;
 
         let items: Vec<AnyElement> = self
             .menus
@@ -414,116 +761,33 @@ impl RenderOnce for MenuBar {
                 let mut popup = Popup::new((self.id.clone(), format!("popup-{mi}")), trigger)
                     .anchor(Anchor::TopLeft);
                 if is_open {
-                    let rows: Vec<AnyElement> = menu
-                        .items
-                        .into_iter()
-                        .enumerate()
-                        .map(|(ii, item)| {
-                            if item.separator {
-                                return div()
-                                    .relative()
-                                    .h(px(7.0))
-                                    .mx(px(2.0))
-                                    .child(
-                                        div()
-                                            .absolute()
-                                            .top(px(3.0))
-                                            .left_0()
-                                            .w_full()
-                                            .h(px(1.0))
-                                            .bg(scheme.control_dark),
-                                    )
-                                    .child(
-                                        div()
-                                            .absolute()
-                                            .top(px(4.0))
-                                            .left_0()
-                                            .w_full()
-                                            .h(px(1.0))
-                                            .bg(scheme.control_light_light),
-                                    )
-                                    .into_any_element();
+                    let hover_state = state.clone();
+                    let on_hover: HoverHandler = Rc::new(move |ii, cx| {
+                        hover_state.update(cx, |s, cx| {
+                            if s.highlight != Some(ii) {
+                                s.highlight = Some(ii);
+                                cx.notify();
                             }
-                            let handler = on_select.clone();
-                            let close_state = state.clone();
-                            let hover_state = state.clone();
-                            let item_id = item.id.clone();
-                            let disabled = item.disabled;
-                            let is_highlighted = highlight == Some(ii) && !disabled;
-                            div()
-                                .id((self.id.clone(), format!("item-{mi}-{ii}")))
-                                .h(px(metrics::MENU_ITEM_HEIGHT))
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .pr(px(16.0))
-                                .when(is_highlighted, |d| d.bg(scheme.menu_highlight))
-                                .when(!disabled, |d| {
-                                    d.on_hover(move |hovered, _, cx| {
-                                        if *hovered {
-                                            hover_state.update(cx, |s, cx| {
-                                                if s.highlight != Some(ii) {
-                                                    s.highlight = Some(ii);
-                                                    cx.notify();
-                                                }
-                                            });
-                                        }
-                                    })
-                                    .on_click(
-                                        move |_, window, cx| {
-                                            close_menu(&close_state, window, cx);
-                                            if let Some(f) = &handler {
-                                                f(item_id.clone(), window, cx);
-                                            }
-                                        },
-                                    )
-                                })
-                                .child(
-                                    div()
-                                        .w(px(metrics::MENU_CHECK_WIDTH))
-                                        .flex()
-                                        .justify_center()
-                                        .when(item.checked, |d| {
-                                            d.child(Label::new("✓", scheme).color(
-                                                if is_highlighted {
-                                                    scheme.highlight_text
-                                                } else {
-                                                    scheme.menu_text
-                                                },
-                                            ))
-                                        }),
-                                )
-                                .child(Label::new(item.label, scheme).disabled(disabled).color(
-                                    if is_highlighted {
-                                        scheme.highlight_text
-                                    } else {
-                                        scheme.menu_text
-                                    },
-                                ))
-                                .into_any_element()
-                        })
-                        .collect();
+                        });
+                    });
+                    let choose_state = state.clone();
+                    let choose_data = data.clone();
+                    let on_choose: ChooseHandler = Rc::new(move |ii, window, cx| {
+                        choose(&choose_state, &choose_data, mi, ii, window, cx);
+                    });
                     let out_state = state.clone();
-                    popup = popup.content(
-                        div()
-                            .id((self.id.clone(), format!("menu-{mi}")))
-                            .relative()
-                            .min_w(px(180.0))
-                            .bg(scheme.menu)
-                            .p(px(2.0))
-                            .flex()
-                            .flex_col()
-                            .font_family(FONT_FAMILY)
-                            .text_size(px(metrics::FONT_SIZE))
-                            .on_mouse_down_out(move |_, window, cx| {
-                                // Win98: clicking elsewhere dismisses the
-                                // menu and the click is consumed.
-                                close_menu(&out_state, window, cx);
-                                cx.stop_propagation();
-                            })
-                            .children(rows)
-                            .child(bevel_overlay(BevelStyle::Raised, scheme)),
-                    );
+                    let on_dismiss: DismissHandler = Rc::new(move |window, cx| {
+                        close_menu(&out_state, window, cx);
+                    });
+                    popup = popup.content(menu_content(
+                        (self.id.clone(), format!("menu-{mi}")).into(),
+                        scheme,
+                        menu.items,
+                        highlight,
+                        on_hover,
+                        on_choose,
+                        on_dismiss,
+                    ));
                 }
                 popup.into_any_element()
             })
@@ -571,8 +835,9 @@ mod tests {
     }
 }
 
-/// Right-click context menu: same popup, keyboard and dismissal behavior
-/// as the menu bar (Esc / outside click closes and is consumed).
+/// Right-click context menu: the shared [`MenuPopup`] opened by a
+/// right click (or Shift+F10) on its children, with the same Esc /
+/// outside-click dismissal (click consumed), arrows and access keys.
 #[derive(IntoElement)]
 pub struct ContextMenu {
     id: ElementId,
@@ -608,210 +873,56 @@ impl gpui_kit::ParentElement for ContextMenu {
     }
 }
 
-#[derive(Default)]
-struct ContextState {
-    open: bool,
-    highlight: Option<usize>,
-}
-
 impl RenderOnce for ContextMenu {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = self.scheme;
-        let state =
-            window.use_keyed_state((self.id.clone(), "ctx"), cx, |_, _| ContextState::default());
+        let open_state = window.use_keyed_state((self.id.clone(), "ctx-open"), cx, |_, _| false);
+        let open = *open_state.read(cx);
         let focus = window
             .use_keyed_state((self.id.clone(), "ctx-focus"), cx, |_, cx| {
                 cx.focus_handle()
             })
             .read(cx)
             .clone();
-        let (open, highlight) = {
-            let s = state.read(cx);
-            (s.open, s.highlight)
+        let set_open = {
+            let open_state = open_state.clone();
+            move |value: bool, cx: &mut App| {
+                open_state.update(cx, |s, cx| {
+                    if *s != value {
+                        *s = value;
+                        cx.notify();
+                    }
+                });
+            }
         };
-        let items = self.items;
-        let on_select = self.on_select;
-        let open_state = state.clone();
-        let open_focus = focus.clone();
-        let open_items = items.clone();
-        let key_state = state.clone();
-        let key_items = items.clone();
-        let key_select = on_select.clone();
+        let down_open = set_open.clone();
+        let down_focus = focus.clone();
+        let key_open = set_open.clone();
         let trigger = div()
             .id((self.id.clone(), "trigger"))
             .track_focus(&focus.tab_index(0).tab_stop(false))
             .on_mouse_down(gpui_kit::MouseButton::Right, move |_, window, cx| {
-                open_focus.focus(window, cx);
-                open_state.update(cx, |s, cx| {
-                    s.open = true;
-                    s.highlight = first_selectable(&open_items);
-                    cx.notify();
-                });
+                down_focus.focus(window, cx);
+                down_open(true, cx);
                 cx.stop_propagation();
             })
-            .on_key_down(move |event, window, cx| {
-                let ks = &event.keystroke;
-                let (is_open, hl) = {
-                    let s = key_state.read(cx);
-                    (s.open, s.highlight)
-                };
-                if !is_open {
-                    // Shift+F10 / Menu key opens, like Win98.
-                    if ks.key == "f10" && ks.modifiers.shift {
-                        key_state.update(cx, |s, cx| {
-                            s.open = true;
-                            s.highlight = first_selectable(&key_items);
-                            cx.notify();
-                        });
-                        cx.stop_propagation();
-                    }
-                    return;
-                }
-                match ks.key.as_str() {
-                    "escape" => {
-                        key_state.update(cx, |s, cx| {
-                            s.open = false;
-                            cx.notify();
-                        });
-                        cx.stop_propagation();
-                    }
-                    "down" | "up" => {
-                        let dir = if ks.key == "down" { 1 } else { -1 };
-                        let next = step_selectable(&key_items, hl, dir);
-                        key_state.update(cx, |s, cx| {
-                            s.highlight = next;
-                            cx.notify();
-                        });
-                        cx.stop_propagation();
-                    }
-                    "enter" | "space" => {
-                        if let Some(ii) = hl {
-                            let id = key_items[ii].id.clone();
-                            key_state.update(cx, |s, cx| {
-                                s.open = false;
-                                cx.notify();
-                            });
-                            if let Some(f) = &key_select {
-                                f(id, window, cx);
-                            }
-                        }
-                        cx.stop_propagation();
-                    }
-                    _ => {}
+            .on_key_down(move |event, _, cx| {
+                // Shift+F10 opens, like Win98. While open, MenuPopup's
+                // interceptor owns Esc/arrows/Enter/access keys.
+                if event.keystroke.key == "f10" && event.keystroke.modifiers.shift {
+                    key_open(true, cx);
+                    cx.stop_propagation();
                 }
             })
             .children(self.children);
-        let mut popup = Popup::new((self.id.clone(), "popup"), trigger).anchor(Anchor::TopLeft);
-        if open {
-            let rows: Vec<AnyElement> = items
-                .into_iter()
-                .enumerate()
-                .map(|(ii, item)| {
-                    if item.separator {
-                        return div()
-                            .relative()
-                            .h(px(7.0))
-                            .mx(px(2.0))
-                            .child(
-                                div()
-                                    .absolute()
-                                    .top(px(3.0))
-                                    .left_0()
-                                    .w_full()
-                                    .h(px(1.0))
-                                    .bg(scheme.control_dark),
-                            )
-                            .child(
-                                div()
-                                    .absolute()
-                                    .top(px(4.0))
-                                    .left_0()
-                                    .w_full()
-                                    .h(px(1.0))
-                                    .bg(scheme.control_light_light),
-                            )
-                            .into_any_element();
-                    }
-                    let handler = on_select.clone();
-                    let close_state = state.clone();
-                    let hover_state = state.clone();
-                    let item_id = item.id.clone();
-                    let disabled = item.disabled;
-                    let is_highlighted = highlight == Some(ii) && !disabled;
-                    div()
-                        .id((self.id.clone(), format!("ctx-item-{ii}")))
-                        .h(px(metrics::MENU_ITEM_HEIGHT))
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .pr(px(16.0))
-                        .when(is_highlighted, |d| d.bg(scheme.menu_highlight))
-                        .when(!disabled, |d| {
-                            d.on_hover(move |hovered, _, cx| {
-                                if *hovered {
-                                    hover_state.update(cx, |s, cx| {
-                                        if s.highlight != Some(ii) {
-                                            s.highlight = Some(ii);
-                                            cx.notify();
-                                        }
-                                    });
-                                }
-                            })
-                            .on_click(move |_, window, cx| {
-                                close_state.update(cx, |s, cx| {
-                                    s.open = false;
-                                    cx.notify();
-                                });
-                                if let Some(f) = &handler {
-                                    f(item_id.clone(), window, cx);
-                                }
-                            })
-                        })
-                        .child(
-                            div()
-                                .w(px(metrics::MENU_CHECK_WIDTH))
-                                .flex()
-                                .justify_center()
-                                .when(item.checked, |d| {
-                                    d.child(Label::new("✓", scheme).color(if is_highlighted {
-                                        scheme.highlight_text
-                                    } else {
-                                        scheme.menu_text
-                                    }))
-                                }),
-                        )
-                        .child(Label::new(item.label, scheme).disabled(disabled).color(
-                            if is_highlighted {
-                                scheme.highlight_text
-                            } else {
-                                scheme.menu_text
-                            },
-                        ))
-                        .into_any_element()
-                })
-                .collect();
-            let out_state = state.clone();
-            popup = popup.content(
-                div()
-                    .id((self.id.clone(), "ctx-menu"))
-                    .relative()
-                    .min_w(px(180.0))
-                    .bg(scheme.menu)
-                    .p(px(2.0))
-                    .flex()
-                    .flex_col()
-                    .font_family(FONT_FAMILY)
-                    .text_size(px(metrics::FONT_SIZE))
-                    .on_mouse_down_out(move |_, _, cx| {
-                        out_state.update(cx, |s, cx| {
-                            s.open = false;
-                            cx.notify();
-                        });
-                        cx.stop_propagation();
-                    })
-                    .children(rows)
-                    .child(bevel_overlay(BevelStyle::Raised, scheme)),
-            );
+        let change_open = set_open;
+        let mut popup = MenuPopup::new(self.id.clone(), scheme)
+            .items(self.items)
+            .open(open)
+            .on_open_change(move |value, _, cx| change_open(value, cx))
+            .child(trigger);
+        if let Some(f) = self.on_select {
+            popup = popup.on_select(move |id, window, cx| f(id, window, cx));
         }
         popup
     }

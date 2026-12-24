@@ -9,13 +9,9 @@
 //! the application (controlled components) unless noted; transient state
 //! (open, highlight, scroll, edit buffer) lives in keyed element state.
 //!
-//! Note on menus: `MenuItem`'s fields are private to `crate::menu` with no
-//! getters, so [`SplitButton`] / [`DropDownButton`] cannot render menu rows
-//! themselves. They embed a one-menu [`MenuBar`] in the arrow segment
-//! instead, which gives the exact Win98 menu behaviour (Esc, outside click
-//! consumed, arrows, access keys, checked/disabled/separator rows) for
-//! free. If `menu.rs` later grows `pub(crate)` accessors, these two can
-//! switch to a hand-rolled popup without API change.
+//! Split/dropdown buttons use the shared [`crate::menu::MenuPopup`]
+//! for their menus: Esc / outside click (consumed), arrows, Enter and
+//! access keys behave exactly like the menu bar.
 
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -30,10 +26,12 @@ use gpui_kit::{
 use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
 
 use crate::bevel::{BevelStyle, bevel_overlay, focus_rect_overlay};
-use crate::common::{base_font, focus_handle, keyed, scroll_start};
-use crate::controls::{ScrollBar, Triangle, triangle};
+use crate::common::{
+    base_font, callback_cell, drag_overlay, focus_handle, inline_input, keyed, scroll_start,
+};
+use crate::controls::{ScrollBar, TextBox, Triangle, triangle};
 use crate::label::Label;
-use crate::menu::{Menu, MenuBar, MenuItem};
+use crate::menu::{MenuItem, MenuPopup};
 use crate::metrics;
 use crate::theme::{Rgb, Scheme};
 
@@ -200,12 +198,18 @@ impl RenderOnce for SplitButton {
         let disabled = self.disabled;
         let pressed_state = bool_keyed(&self.id, "pressed", window, cx);
         let pressed = *pressed_state.read(cx) && !disabled;
+        let open_state = bool_keyed(&self.id, "menu-open", window, cx);
+        let open = *open_state.read(cx) && !disabled;
         let focus = focus_handle(&self.id, window, cx);
         let focused = focus.is_focused(window) && !disabled;
         let on_click = self.on_click;
         let on_menu = self.on_menu;
         let down_state = pressed_state.clone();
         let up_state = pressed_state.clone();
+        let key_open = open_state.clone();
+        let key_click = on_click.clone();
+        let arrow_open = open_state.clone();
+        let change_open = open_state.clone();
 
         let main = div()
             .id((self.id.clone(), "main"))
@@ -232,6 +236,22 @@ impl RenderOnce for SplitButton {
                             f(window, cx);
                         }
                     })
+                    .on_key_down(move |event, window, cx| {
+                        let ks = &event.keystroke;
+                        // Win32 split button: Alt+Down (or F4) opens
+                        // the menu, Space/Enter invoke the main part.
+                        if (ks.key == "down" && ks.modifiers.alt) || ks.key == "f4" {
+                            set_bool(&key_open, true, cx);
+                            cx.stop_propagation();
+                        } else if ks.key == "space" || ks.key == "enter" {
+                            if !*key_open.read(cx)
+                                && let Some(f) = &key_click
+                            {
+                                f(window, cx);
+                            }
+                            cx.stop_propagation();
+                        }
+                    })
             })
             .when(disabled, |d| {
                 d.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -256,42 +276,54 @@ impl RenderOnce for SplitButton {
                 d.child(focus_rect_overlay(4.0, scheme.control_text))
             });
 
-        // Arrow segment: the embedded one-menu MenuBar supplies the popup.
-        // Its blank title is wider than the 14px segment and is clipped by
-        // overflow_hidden, so the whole segment is the click target; the
-        // pixel triangle and bevel are canvas overlays (no hitbox), so
-        // clicks pass through to the menu title below.
+        // Arrow segment: the whole 14px segment (triangle plus its
+        // padding zone) is the click target; the triangle and bevel
+        // are overlays without hitboxes of their own. The popup hangs
+        // from the segment's bottom-left like a Win32 split button.
         let arrow = div()
+            .id((self.id.clone(), "arrow"))
             .relative()
             .w(px(metrics::SPLIT_BUTTON_ARROW_WIDTH))
             .h_full()
             .flex_none()
-            .overflow_hidden()
             .bg(scheme.control)
             .flex()
             .items_center()
             .justify_center()
             .when(!disabled, |d| {
-                d.child(
-                    MenuBar::new((self.id.clone(), "menu"), scheme)
-                        .menus(vec![Menu::new("", self.items)])
-                        .on_select(move |id, window, cx| {
-                            if let Some(f) = &on_menu {
-                                f(id, window, cx);
-                            }
-                        }),
-                )
+                d.on_click(move |_, _, cx| {
+                    let next = !*arrow_open.read(cx);
+                    set_bool(&arrow_open, next, cx);
+                })
             })
             .child(triangle(Triangle::Down, scheme))
-            .child(bevel_overlay(BevelStyle::Raised, scheme));
+            .child(bevel_overlay(
+                if open {
+                    BevelStyle::RaisedPressed
+                } else {
+                    BevelStyle::Raised
+                },
+                scheme,
+            ));
 
-        base_font(scheme)
-            .id(self.id)
+        // The popup trigger is the whole button so the menu aligns
+        // with the button's left edge, like Win32.
+        let button = base_font(scheme)
+            .id(self.id.clone())
             .h(px(metrics::BUTTON_HEIGHT))
             .flex()
             .flex_row()
             .child(main)
-            .child(arrow)
+            .child(arrow);
+        let mut popup = MenuPopup::new((self.id.clone(), "menu"), scheme)
+            .items(self.items)
+            .open(open)
+            .on_open_change(move |value, _, cx| set_bool(&change_open, value, cx))
+            .child(button);
+        if let Some(f) = on_menu {
+            popup = popup.on_select(move |id, window, cx| f(id, window, cx));
+        }
+        popup
     }
 }
 
@@ -333,12 +365,22 @@ impl DropDownButton {
 }
 
 impl RenderOnce for DropDownButton {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = self.scheme;
         let disabled = self.disabled;
+        let open_state = bool_keyed(&self.id, "menu-open", window, cx);
+        let open = *open_state.read(cx) && !disabled;
+        let focus = focus_handle(&self.id, window, cx);
+        let focused = focus.is_focused(window) && !disabled;
         let on_menu = self.on_menu;
-        base_font(scheme)
-            .id(self.id.clone())
+        let click_open = open_state.clone();
+        let key_open = open_state.clone();
+        let change_open = open_state.clone();
+
+        // The whole button, including the triangle padding zone on
+        // the right, toggles the menu.
+        let button = base_font(scheme)
+            .id((self.id.clone(), "button"))
             .relative()
             .h(px(metrics::BUTTON_HEIGHT))
             .min_w(px(metrics::BUTTON_MIN_WIDTH))
@@ -346,33 +388,62 @@ impl RenderOnce for DropDownButton {
             .flex()
             .flex_row()
             .items_center()
-            .when(disabled, |d| {
-                d.px(px(metrics::BUTTON_PADDING_X))
-                    .child(Label::new(self.label.clone(), scheme).disabled(true))
-                    .child(div().w(px(metrics::SPLIT_BUTTON_ARROW_WIDTH)).flex_none())
-            })
             .when(!disabled, |d| {
-                d.child(
-                    MenuBar::new((self.id.clone(), "menu"), scheme)
-                        .menus(vec![Menu::new(self.label.clone(), self.items)])
-                        .on_select(move |id, window, cx| {
-                            if let Some(f) = &on_menu {
-                                f(id, window, cx);
-                            }
-                        }),
-                )
-                .child(div().w(px(metrics::SPLIT_BUTTON_ARROW_WIDTH)).flex_none())
+                d.track_focus(&focus.tab_index(0).tab_stop(true))
+                    .on_click(move |_, _, cx| {
+                        let next = !*click_open.read(cx);
+                        set_bool(&click_open, next, cx);
+                    })
+                    .on_key_down(move |event, _, cx| {
+                        let ks = &event.keystroke;
+                        let opens = (ks.key == "down" && ks.modifiers.alt)
+                            || ks.key == "f4"
+                            || ks.key == "space"
+                            || ks.key == "enter";
+                        if opens && !*key_open.read(cx) {
+                            set_bool(&key_open, true, cx);
+                            cx.stop_propagation();
+                        }
+                    })
             })
             .child(
                 div()
-                    .absolute()
-                    .top_0()
-                    .right_0()
+                    .flex_1()
+                    .px(px(metrics::BUTTON_PADDING_X))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(Label::new(self.label, scheme).disabled(disabled)),
+            )
+            .child(
+                div()
+                    .relative()
                     .w(px(metrics::SPLIT_BUTTON_ARROW_WIDTH))
                     .h_full()
+                    .flex_none()
                     .child(triangle(Triangle::Down, scheme)),
             )
-            .child(bevel_overlay(BevelStyle::Raised, scheme))
+            .child(bevel_overlay(
+                if open {
+                    BevelStyle::RaisedPressed
+                } else {
+                    BevelStyle::Raised
+                },
+                scheme,
+            ))
+            .when(focused, |d| {
+                d.child(focus_rect_overlay(4.0, scheme.control_text))
+            });
+
+        let mut popup = MenuPopup::new((self.id.clone(), "menu"), scheme)
+            .items(self.items)
+            .open(open)
+            .on_open_change(move |value, _, cx| set_bool(&change_open, value, cx))
+            .child(button);
+        if let Some(f) = on_menu {
+            popup = popup.on_select(move |id, window, cx| f(id, window, cx));
+        }
+        popup
     }
 }
 
@@ -711,7 +782,6 @@ impl RenderOnce for ToggleSwitch {
 // ----------------------------------------------------------- AutoCompleteBox
 
 struct AutoCompleteState {
-    text: String,
     last_prop: String,
     initialized: bool,
     open: bool,
@@ -801,42 +871,132 @@ impl RenderOnce for AutoCompleteBox {
         let scheme = self.scheme;
         let disabled = self.disabled;
         let state = keyed(&self.id, "state", window, cx, |_, _| AutoCompleteState {
-            text: String::new(),
             last_prop: String::new(),
             initialized: false,
             open: false,
             highlight: 0,
         });
-        let (text, open, highlight) = state.update(cx, |s, _| {
-            if !s.initialized || s.last_prop != self.value {
-                s.text = self.value.clone();
+        // Real text editing via gpui-base Input: caret, selection,
+        // clipboard and IME composition all come from the input.
+        let input = inline_input(&self.id, window, cx);
+        let prop_changed = state.update(cx, |s, _| {
+            let changed = !s.initialized || s.last_prop != self.value;
+            if changed {
                 s.last_prop = self.value.clone();
                 s.initialized = true;
             }
-            (s.text.clone(), s.open && !disabled, s.highlight)
+            changed
         });
-        let focus = focus_handle(&self.id, window, cx);
-        let focused = focus.is_focused(window) && !disabled;
+        if prop_changed && input.read(cx).value().as_ref() != self.value {
+            let value = self.value.clone();
+            input.update(cx, |state, cx| state.set_value(value, window, cx));
+        }
+        let text = input.read(cx).value().to_string();
+        let (open, highlight) = {
+            let s = state.read(cx);
+            (s.open && !disabled, s.highlight)
+        };
         let filtered = filter_items(&self.items, &text);
         let highlight = highlight.min(filtered.len().saturating_sub(1));
         let on_change = self.on_change;
         let on_select = self.on_select;
 
+        // Latest callbacks/items for the once-registered subscription.
+        let cell = callback_cell::<(Vec<String>, Option<StringHandler>, Option<StringHandler>)>(
+            &self.id,
+            "ac-callback",
+            window,
+            cx,
+        );
+        *cell.borrow_mut() = Some((self.items.clone(), on_change.clone(), on_select.clone()));
+        let _subscription =
+            window.use_keyed_state((self.id.clone(), "ac-subscription"), cx, |window, cx| {
+                let cell = cell.clone();
+                let state = state.clone();
+                let input = input.clone();
+                cx.subscribe_in(&input.clone(), window, move |_, _, event, window, cx| {
+                    use gpui_kit::base::input::InputEvent;
+                    let Some((items, on_change, on_select)) = cell.borrow().clone() else {
+                        return;
+                    };
+                    match event {
+                        InputEvent::Change => {
+                            let value = input.read(cx).value().to_string();
+                            state.update(cx, |s, cx| {
+                                s.last_prop = value.clone();
+                                s.open = true;
+                                s.highlight = 0;
+                                cx.notify();
+                            });
+                            if let Some(f) = on_change {
+                                f(value, window, cx);
+                            }
+                        }
+                        InputEvent::PressEnter { .. } => {
+                            let value = input.read(cx).value().to_string();
+                            let candidates = filter_items(&items, &value);
+                            let (is_open, hl) = {
+                                let s = state.read(cx);
+                                (s.open, s.highlight)
+                            };
+                            if is_open && !candidates.is_empty() {
+                                let pick = candidates[hl.min(candidates.len() - 1)].clone();
+                                if input.read(cx).value().as_ref() != pick {
+                                    input.update(cx, |state, cx| {
+                                        state.set_value(pick.clone(), window, cx)
+                                    });
+                                }
+                                state.update(cx, |s, cx| {
+                                    s.last_prop = pick.clone();
+                                    s.open = false;
+                                    cx.notify();
+                                });
+                                if let Some(f) = &on_change {
+                                    f(pick.clone(), window, cx);
+                                }
+                                if let Some(f) = &on_select {
+                                    f(pick, window, cx);
+                                }
+                            } else {
+                                state.update(cx, |s, cx| {
+                                    s.open = false;
+                                    cx.notify();
+                                });
+                            }
+                        }
+                        InputEvent::Blur => {
+                            state.update(cx, |s, cx| {
+                                if s.open {
+                                    s.open = false;
+                                    cx.notify();
+                                }
+                            });
+                        }
+                        InputEvent::Focus => {}
+                    }
+                })
+            });
+        // One Esc closes the dropdown even though the input has
+        // focus; IME composition cancel keeps priority.
+        let esc = crate::common::esc_intercept(&self.id, window, cx);
+        {
+            let close_state = state.clone();
+            let mut d = esc.borrow_mut();
+            d.active = open;
+            d.inputs = vec![input.clone()];
+            d.focus = None;
+            d.on_escape = Some(Rc::new(move |_, cx| {
+                close_state.update(cx, |s, cx| {
+                    s.open = false;
+                    cx.notify();
+                });
+            }));
+        }
+
         let key_state = state.clone();
         let key_items = self.items.clone();
-        let key_change = on_change.clone();
-        let key_select = on_select.clone();
+        let key_input = input.clone();
         let down_state = state.clone();
-        let down_focus = focus.clone();
-        let show_placeholder = text.is_empty() && !self.placeholder.is_empty();
-        let display = if show_placeholder {
-            self.placeholder.clone()
-        } else if focused {
-            format!("{text}|")
-        } else {
-            text.clone()
-        };
-
         let trigger = base_font(scheme)
             .id((self.id.clone(), "trigger"))
             .relative()
@@ -853,126 +1013,58 @@ impl RenderOnce for AutoCompleteBox {
             .items_center()
             .overflow_hidden()
             .when(!disabled, |d| {
-                d.track_focus(&focus.tab_index(0).tab_stop(true))
-                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                        down_focus.focus(window, cx);
-                        down_state.update(cx, |s, cx| {
+                d.on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    down_state.update(cx, |s, cx| {
+                        if !s.open {
                             s.open = true;
                             s.highlight = 0;
                             cx.notify();
-                        });
-                    })
-                    .on_key_down(move |event, window, cx| {
-                        let ks = &event.keystroke;
-                        if ks.modifiers.control || ks.modifiers.platform || ks.modifiers.alt {
-                            return;
                         }
-                        let (cur_text, cur_open, cur_hl) = {
-                            let s = key_state.read(cx);
-                            (s.text.clone(), s.open, s.highlight)
-                        };
-                        let candidates = filter_items(&key_items, &cur_text);
-                        let mut changed: Option<String> = None;
-                        let mut selected: Option<String> = None;
-                        match ks.key.as_str() {
-                            "escape" if cur_open => {
-                                key_state.update(cx, |s, cx| {
-                                    s.open = false;
-                                    cx.notify();
-                                });
-                                cx.stop_propagation();
-                            }
-                            "enter" => {
-                                if cur_open && !candidates.is_empty() {
-                                    let pick = candidates[cur_hl.min(candidates.len() - 1)].clone();
-                                    key_state.update(cx, |s, cx| {
-                                        s.text = pick.clone();
-                                        s.last_prop = pick.clone();
-                                        s.open = false;
-                                        cx.notify();
-                                    });
-                                    changed = Some(pick.clone());
-                                    selected = Some(pick);
-                                } else {
-                                    key_state.update(cx, |s, cx| {
-                                        s.open = false;
-                                        cx.notify();
-                                    });
-                                }
-                                cx.stop_propagation();
-                            }
-                            "down" | "up" => {
-                                if candidates.is_empty() {
-                                    return;
-                                }
-                                let dir: isize = if ks.key == "down" { 1 } else { -1 };
-                                let next = (cur_hl as isize + dir)
-                                    .clamp(0, candidates.len() as isize - 1)
-                                    as usize;
-                                key_state.update(cx, |s, cx| {
-                                    s.open = true;
-                                    s.highlight = next;
-                                    cx.notify();
-                                });
-                                cx.stop_propagation();
-                            }
-                            "backspace" => {
-                                let mut next = cur_text.clone();
-                                next.pop();
-                                key_state.update(cx, |s, cx| {
-                                    s.text = next.clone();
-                                    s.last_prop = next.clone();
-                                    s.open = true;
-                                    s.highlight = 0;
-                                    cx.notify();
-                                });
-                                changed = Some(next);
-                                cx.stop_propagation();
-                            }
-                            "tab" => {
-                                key_state.update(cx, |s, cx| {
-                                    s.open = false;
-                                    cx.notify();
-                                });
-                            }
-                            _ => {
-                                // Append-only editing: printable characters
-                                // go at the end (no caret positioning, no
-                                // IME composition in this control).
-                                if let Some(chars) = &ks.key_char
-                                    && !chars.is_empty()
-                                    && chars.chars().all(|c| !c.is_control())
-                                {
-                                    let next = format!("{cur_text}{chars}");
-                                    key_state.update(cx, |s, cx| {
-                                        s.text = next.clone();
-                                        s.last_prop = next.clone();
-                                        s.open = true;
-                                        s.highlight = 0;
-                                        cx.notify();
-                                    });
-                                    changed = Some(next);
-                                    cx.stop_propagation();
-                                }
-                            }
-                        }
-                        if let (Some(value), Some(f)) = (changed, &key_change) {
-                            f(value, window, cx);
-                        }
-                        if let (Some(value), Some(f)) = (selected, &key_select) {
-                            f(value, window, cx);
-                        }
-                    })
+                    });
+                })
+                .on_key_down(move |event, _, cx| {
+                    // Arrow keys move the candidate highlight; every
+                    // other key belongs to the text input.
+                    let ks = &event.keystroke;
+                    if ks.modifiers.control || ks.modifiers.platform || ks.modifiers.alt {
+                        return;
+                    }
+                    if ks.key != "down" && ks.key != "up" {
+                        return;
+                    }
+                    let value = key_input.read(cx).value().to_string();
+                    let candidates = filter_items(&key_items, &value);
+                    if candidates.is_empty() {
+                        return;
+                    }
+                    let cur = key_state.read(cx).highlight;
+                    let dir: isize = if ks.key == "down" { 1 } else { -1 };
+                    let next =
+                        (cur as isize + dir).clamp(0, candidates.len() as isize - 1) as usize;
+                    key_state.update(cx, |s, cx| {
+                        s.open = true;
+                        s.highlight = next;
+                        cx.notify();
+                    });
+                    cx.stop_propagation();
+                })
             })
             .child(
-                Label::new(display, scheme)
-                    .disabled(disabled)
-                    .color(if show_placeholder {
-                        scheme.gray_text
-                    } else {
-                        scheme.window_text
-                    }),
+                div()
+                    .flex_1()
+                    .h_full()
+                    .child(gpui_kit::base::input::Input::new(&input)),
             )
+            .when(!self.placeholder.is_empty() && text.is_empty(), |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .left(px(metrics::TEXTBOX_PADDING_X + 4.0))
+                        .child(
+                            Label::new(self.placeholder.clone(), scheme).color(scheme.gray_text),
+                        ),
+                )
+            })
             .child(bevel_overlay(BevelStyle::Sunken, scheme));
 
         let mut popup = Popup::new((self.id.clone(), "popup"), trigger).anchor(Anchor::TopLeft);
@@ -997,6 +1089,7 @@ impl RenderOnce for AutoCompleteBox {
                     let change = on_change.clone();
                     let select = on_select.clone();
                     let value = item.clone();
+                    let row_input = input.clone();
                     div()
                         .id((self.id.clone(), format!("item-{i}")))
                         .h(px(metrics::LIST_ITEM_HEIGHT))
@@ -1015,9 +1108,16 @@ impl RenderOnce for AutoCompleteBox {
                                 });
                             }
                         })
-                        .on_click(move |_, window, cx| {
+                        // Mouse-down, not click: the input's deferred
+                        // Blur would close the popup before a click
+                        // (down+up) could land on the row.
+                        .on_mouse_down(gpui_kit::MouseButton::Left, move |_, window, cx| {
+                            if row_input.read(cx).value().as_ref() != value {
+                                row_input.update(cx, |state, cx| {
+                                    state.set_value(value.clone(), window, cx)
+                                });
+                            }
                             click_state.update(cx, |s, cx| {
-                                s.text = value.clone();
                                 s.last_prop = value.clone();
                                 s.open = false;
                                 cx.notify();
@@ -1028,6 +1128,7 @@ impl RenderOnce for AutoCompleteBox {
                             if let Some(f) = &select {
                                 f(value.clone(), window, cx);
                             }
+                            cx.stop_propagation();
                         })
                         .child(Label::new(item, scheme).color(if is_hl {
                             scheme.highlight_text
@@ -1123,11 +1224,46 @@ impl RenderOnce for GridSplitter {
         let on_drag = self.on_drag;
         let down_state = state.clone();
         let down_focus = focus.clone();
-        let move_state = state.clone();
-        let move_drag = on_drag.clone();
-        let up_state = state.clone();
         let hover_state = state.clone();
         let key_drag = on_drag.clone();
+        // Shared move/up handlers: attached to the bar itself and to
+        // the full-window capture overlay shown while dragging, so
+        // the drag keeps tracking outside the bar (SetCapture).
+        let move_handler: crate::common::DragMoveHandler = {
+            let move_state = state.clone();
+            let move_drag = on_drag.clone();
+            Rc::new(move |event, window, cx| {
+                let delta = move_state.update(cx, |s, _| {
+                    if !s.dragging {
+                        return 0.0;
+                    }
+                    let pos = if vertical {
+                        f32::from(event.position.x)
+                    } else {
+                        f32::from(event.position.y)
+                    };
+                    let delta = pos - s.last_pos;
+                    s.last_pos = pos;
+                    delta
+                });
+                if delta != 0.0
+                    && let Some(f) = &move_drag
+                {
+                    f(delta, window, cx);
+                }
+            })
+        };
+        let up_handler: crate::common::ClickHandler = {
+            let up_state = state.clone();
+            Rc::new(move |_, cx| {
+                up_state.update(cx, |s, cx| {
+                    s.dragging = false;
+                    cx.notify();
+                });
+            })
+        };
+        let overlay_move = move_handler.clone();
+        let overlay_up = up_handler.clone();
 
         // Grip dots down the centre of the bar.
         let grip = canvas(
@@ -1158,15 +1294,19 @@ impl RenderOnce for GridSplitter {
         .size_full();
 
         base_font(scheme)
-            .id(self.id)
+            .id(self.id.clone())
             .relative()
             .flex_none()
             .bg(scheme.control)
             .when(vertical, |d| {
-                d.w(px(metrics::SPLITTER_SIZE)).h_full().cursor_col_resize()
+                d.w(px(metrics::SPLITTER_SIZE))
+                    .self_stretch()
+                    .cursor_col_resize()
             })
             .when(!vertical, |d| {
-                d.h(px(metrics::SPLITTER_SIZE)).w_full().cursor_row_resize()
+                d.h(px(metrics::SPLITTER_SIZE))
+                    .self_stretch()
+                    .cursor_row_resize()
             })
             .when((hovered || dragging) && !disabled, |d| {
                 d.bg(gpui_kit::checkerboard(scheme.control_light, 1.0))
@@ -1195,31 +1335,9 @@ impl RenderOnce for GridSplitter {
                         });
                         cx.stop_propagation();
                     })
-                    .on_mouse_move(move |event, window, cx| {
-                        let delta = move_state.update(cx, |s, _| {
-                            if !s.dragging {
-                                return 0.0;
-                            }
-                            let pos = if vertical {
-                                f32::from(event.position.x)
-                            } else {
-                                f32::from(event.position.y)
-                            };
-                            let delta = pos - s.last_pos;
-                            s.last_pos = pos;
-                            delta
-                        });
-                        if delta != 0.0
-                            && let Some(f) = &move_drag
-                        {
-                            f(delta, window, cx);
-                        }
-                    })
-                    .on_mouse_up(MouseButton::Left, move |_, _, cx| {
-                        up_state.update(cx, |s, cx| {
-                            s.dragging = false;
-                            cx.notify();
-                        });
+                    .on_mouse_move(move |event, window, cx| move_handler(event, window, cx))
+                    .on_mouse_up(MouseButton::Left, move |_, window, cx| {
+                        up_handler(window, cx)
                     })
                     .on_key_down(move |event, window, cx| {
                         let ks = &event.keystroke;
@@ -1248,6 +1366,14 @@ impl RenderOnce for GridSplitter {
             ))
             .when(focused, |d| {
                 d.child(focus_rect_overlay(1.0, scheme.control_text))
+            })
+            .when(dragging && !disabled, |d| {
+                d.child(drag_overlay(
+                    (self.id.clone(), "capture").into(),
+                    window,
+                    overlay_move,
+                    overlay_up,
+                ))
             })
     }
 }
@@ -1340,8 +1466,8 @@ impl RenderOnce for SplitView {
             .relative()
             .flex_none()
             .overflow_hidden()
-            .when(vertical, |d| d.w(relative(ratio)).h_full())
-            .when(!vertical, |d| d.h(relative(ratio)).w_full())
+            .when(vertical, |d| d.w(relative(ratio)))
+            .when(!vertical, |d| d.h(relative(ratio)))
             .children(self.first);
         let second_pane = div()
             .relative()
@@ -1349,14 +1475,16 @@ impl RenderOnce for SplitView {
             .overflow_hidden()
             .children(self.second);
 
+        // No h_full/w_full on the cross axis: in a flex column that
+        // collapses the container (and the splitter) to zero height.
+        // The panes size the cross axis; stretch gives the splitter
+        // its full length.
         base_font(scheme)
             .id(self.id.clone())
             .relative()
-            .w_full()
-            .h_full()
             .flex()
-            .when(vertical, |d| d.flex_row())
-            .when(!vertical, |d| d.flex_col())
+            .when(vertical, |d| d.flex_row().w_full())
+            .when(!vertical, |d| d.flex_col().h_full())
             .child(
                 canvas(
                     move |bounds, _, cx| {
@@ -1748,7 +1876,9 @@ struct DataGridState {
     scroll: usize,
     sort_col: Option<usize>,
     sort_asc: bool,
-    edit: Option<(usize, usize, String)>,
+    /// (display row, column) currently being edited in the inline
+    /// gpui-base input; the text itself lives in that input.
+    edit: Option<(usize, usize)>,
 }
 
 /// Display order of row indices after applying the header sort.
@@ -1861,7 +1991,7 @@ impl RenderOnce for DataGrid {
                 clamp_scroll(s.scroll, count, visible),
                 s.sort_col,
                 s.sort_asc,
-                s.edit.clone(),
+                s.edit,
             )
         };
         let order = sorted_indices(&self.rows, sort_col, sort_asc);
@@ -1873,6 +2003,65 @@ impl RenderOnce for DataGrid {
         let on_sort = self.on_sort;
         let on_edit = self.on_edit;
         let total_w: f32 = self.columns.iter().map(|(_, w)| *w).sum();
+        // Inline editor: a real gpui-base input (caret, selection,
+        // clipboard, IME). Enter and focus loss commit, Esc cancels.
+        let edit_input = inline_input(&self.id, window, cx);
+        let edit_cell = callback_cell::<(Option<EditHandler>, gpui_kit::FocusHandle)>(
+            &self.id,
+            "edit-callback",
+            window,
+            cx,
+        );
+        *edit_cell.borrow_mut() = Some((on_edit.clone(), focus.clone()));
+        let _edit_subscription =
+            window.use_keyed_state((self.id.clone(), "edit-subscription"), cx, |window, cx| {
+                let cell = edit_cell.clone();
+                let state = state.clone();
+                let input = edit_input.clone();
+                cx.subscribe_in(
+                    &edit_input.clone(),
+                    window,
+                    move |_, _, event, window, cx| {
+                        use gpui_kit::base::input::InputEvent;
+                        if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                            return;
+                        }
+                        // Take the edit so Enter-then-blur commits once.
+                        let taken = state.update(cx, |s, cx| {
+                            let taken = s.edit.take();
+                            if taken.is_some() {
+                                cx.notify();
+                            }
+                            taken
+                        });
+                        if let Some((row, col)) = taken {
+                            let value = input.read(cx).value().to_string();
+                            if let Some((handler, grid_focus)) = cell.borrow().clone() {
+                                grid_focus.focus(window, cx);
+                                if let Some(f) = handler {
+                                    f(row, col, value, window, cx);
+                                }
+                            }
+                        }
+                    },
+                )
+            });
+        let esc = crate::common::esc_intercept(&self.id, window, cx);
+        {
+            let cancel_state = state.clone();
+            let grid_focus = focus.clone();
+            let mut d = esc.borrow_mut();
+            d.active = edit.is_some();
+            d.inputs = vec![edit_input.clone()];
+            d.focus = None;
+            d.on_escape = Some(Rc::new(move |window, cx| {
+                cancel_state.update(cx, |s, cx| {
+                    s.edit = None;
+                    cx.notify();
+                });
+                grid_focus.focus(window, cx);
+            }));
+        }
 
         // Header: one raised button per column, click toggles sort.
         let header_cells: Vec<AnyElement> = self
@@ -1936,18 +2125,10 @@ impl RenderOnce for DataGrid {
                             .and_then(|r| r.get(col))
                             .cloned()
                             .unwrap_or_default();
-                        let editing = edit
-                            .as_ref()
-                            .is_some_and(|(r, c, _)| *r == display_row && *c == col);
-                        let edit_text = if editing {
-                            format!(
-                                "{}|",
-                                edit.as_ref().map(|(_, _, t)| t.as_str()).unwrap_or("")
-                            )
-                        } else {
-                            value.clone()
-                        };
+                        let editing = edit.is_some_and(|(r, c)| r == display_row && c == col);
                         let click_state = state.clone();
+                        let click_input = edit_input.clone();
+                        let click_value = value.clone();
                         let select_handler = on_select.clone();
                         div()
                             .id((self.id.clone(), format!("cell-{display_row}-{col}")))
@@ -1960,27 +2141,41 @@ impl RenderOnce for DataGrid {
                             .items_center()
                             .overflow_hidden()
                             .when(editing, |d| d.bg(scheme.window))
-                            .when(!disabled, |d| {
+                            .when(!disabled && !editing, |d| {
                                 d.on_click(move |event, window, cx| {
                                     if event.click_count() >= 2 {
                                         click_state.update(cx, |s, cx| {
-                                            s.edit = Some((display_row, col, value.clone()));
+                                            s.edit = Some((display_row, col));
                                             cx.notify();
                                         });
+                                        crate::common::begin_inline_edit(
+                                            &click_input,
+                                            &click_value,
+                                            window,
+                                            cx,
+                                        );
                                     } else if let Some(f) = &select_handler {
                                         f(display_row, window, cx);
                                     }
                                 })
                             })
-                            .child(Label::new(edit_text, scheme).disabled(disabled).color(
-                                if editing {
-                                    scheme.window_text
-                                } else if is_sel {
-                                    scheme.highlight_text
-                                } else {
-                                    scheme.window_text
-                                },
-                            ))
+                            .when(editing, |d| {
+                                d.child(
+                                    div()
+                                        .flex_1()
+                                        .h_full()
+                                        .child(gpui_kit::base::input::Input::new(&edit_input)),
+                                )
+                            })
+                            .when(!editing, |d| {
+                                d.child(Label::new(value.clone(), scheme).disabled(disabled).color(
+                                    if is_sel {
+                                        scheme.highlight_text
+                                    } else {
+                                        scheme.window_text
+                                    },
+                                ))
+                            })
                             .child(
                                 div()
                                     .absolute()
@@ -2024,7 +2219,9 @@ impl RenderOnce for DataGrid {
 
         let key_state = state.clone();
         let key_select = on_select.clone();
-        let key_edit = on_edit.clone();
+        let key_rows = self.rows.clone();
+        let key_order = order.clone();
+        let key_input = edit_input.clone();
         let wheel_state = state.clone();
         let scroll_state = state.clone();
         let max_scroll = count.saturating_sub(visible);
@@ -2057,56 +2254,31 @@ impl RenderOnce for DataGrid {
                         if ks.modifiers.control || ks.modifiers.platform || ks.modifiers.alt {
                             return;
                         }
-                        // Inline cell editing captures keys first.
-                        let editing = key_state.read(cx).edit.clone();
-                        if let Some((row, col, text)) = editing {
-                            match ks.key.as_str() {
-                                "enter" => {
-                                    key_state.update(cx, |s, cx| {
-                                        s.edit = None;
-                                        cx.notify();
-                                    });
-                                    if let Some(f) = &key_edit {
-                                        f(row, col, text, window, cx);
-                                    }
-                                }
-                                "escape" => {
-                                    key_state.update(cx, |s, cx| {
-                                        s.edit = None;
-                                        cx.notify();
-                                    });
-                                }
-                                "backspace" => {
-                                    key_state.update(cx, |s, cx| {
-                                        if let Some((_, _, t)) = &mut s.edit {
-                                            t.pop();
-                                        }
-                                        cx.notify();
-                                    });
-                                }
-                                _ => {
-                                    if let Some(chars) = &ks.key_char
-                                        && !chars.is_empty()
-                                        && chars.chars().all(|c| !c.is_control())
-                                    {
-                                        key_state.update(cx, |s, cx| {
-                                            if let Some((_, _, t)) = &mut s.edit {
-                                                t.push_str(chars);
-                                            }
-                                            cx.notify();
-                                        });
-                                    } else {
-                                        return;
-                                    }
-                                }
-                            }
-                            cx.stop_propagation();
+                        // While editing, keys belong to the inline
+                        // input (Esc is intercepted separately).
+                        if key_state.read(cx).edit.is_some() {
                             return;
                         }
                         if count == 0 {
                             return;
                         }
                         let cur = selected.unwrap_or(0);
+                        if ks.key == "enter" || ks.key == "f2" {
+                            // Edit the first column of the selected row.
+                            if let Some(value) = key_rows
+                                .get(key_order.get(cur).copied().unwrap_or(cur))
+                                .and_then(|r| r.first())
+                                .cloned()
+                            {
+                                key_state.update(cx, |s, cx| {
+                                    s.edit = Some((cur, 0));
+                                    cx.notify();
+                                });
+                                crate::common::begin_inline_edit(&key_input, &value, window, cx);
+                                cx.stop_propagation();
+                            }
+                            return;
+                        }
                         let next = match ks.key.as_str() {
                             "down" => Some((cur + 1).min(count - 1)),
                             "up" => Some(cur.saturating_sub(1)),
@@ -2204,6 +2376,18 @@ impl RenderOnce for DataGrid {
 struct ColorPickerState {
     open: bool,
     highlight: usize,
+    last_prop: Option<Rgb>,
+}
+
+/// Parse `#RRGGBB` (the `#` is optional). Anything else is rejected
+/// so the caller can revert the field to the current color.
+#[cfg(feature = "colorpicker")]
+fn parse_hex_color(text: &str) -> Option<Rgb> {
+    let digits = text.trim().strip_prefix('#').unwrap_or(text.trim());
+    if digits.len() != 6 || !digits.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    u32::from_str_radix(digits, 16).ok().map(Rgb)
 }
 
 /// 48-color classic palette (8 columns x 6 rows), MS Paint / Win98 style.
@@ -2261,7 +2445,57 @@ impl RenderOnce for ColorPicker {
         let state = keyed(&self.id, "state", window, cx, |_, _| ColorPickerState {
             open: false,
             highlight: 0,
+            last_prop: None,
         });
+        // HEX field: a real gpui-base input. Enter / focus loss
+        // commits a valid #RRGGBB; invalid text reverts to the
+        // current color. External value changes rewrite the field.
+        let hex_input = inline_input(&self.id, window, cx);
+        let hex_cell =
+            callback_cell::<(Option<RgbHandler>, Rgb)>(&self.id, "hex-callback", window, cx);
+        *hex_cell.borrow_mut() = Some((self.on_change.clone(), value));
+        let _hex_subscription =
+            window.use_keyed_state((self.id.clone(), "hex-subscription"), cx, |window, cx| {
+                let cell = hex_cell.clone();
+                let input = hex_input.clone();
+                cx.subscribe_in(
+                    &hex_input.clone(),
+                    window,
+                    move |_, _, event, window, cx| {
+                        use gpui_kit::base::input::InputEvent;
+                        if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                            return;
+                        }
+                        let Some((handler, current)) = cell.borrow().clone() else {
+                            return;
+                        };
+                        let text = input.read(cx).value().to_string();
+                        match parse_hex_color(&text) {
+                            Some(color) => {
+                                if let Some(f) = handler {
+                                    f(color, window, cx);
+                                }
+                            }
+                            None => {
+                                // Revert to the current color.
+                                let revert = format!("#{:06X}", current.0);
+                                input.update(cx, |state, cx| state.set_value(revert, window, cx));
+                            }
+                        }
+                    },
+                )
+            });
+        let prop_changed = state.update(cx, |s, _| {
+            let changed = s.last_prop != Some(value);
+            s.last_prop = Some(value);
+            changed
+        });
+        if prop_changed {
+            let text = format!("#{:06X}", value.0);
+            if hex_input.read(cx).value().as_ref() != text {
+                hex_input.update(cx, |state, cx| state.set_value(text, window, cx));
+            }
+        }
         let (open, highlight) = {
             let s = state.read(cx);
             (s.open && !disabled, s.highlight.min(PALETTE.len() - 1))
@@ -2277,6 +2511,7 @@ impl RenderOnce for ColorPicker {
         let trigger = base_font(scheme)
             .id((self.id.clone(), "trigger"))
             .relative()
+            .flex_none()
             .h(px(metrics::BUTTON_HEIGHT))
             .bg(scheme.control)
             .flex()
@@ -2380,7 +2615,9 @@ impl RenderOnce for ColorPicker {
                 d.child(focus_rect_overlay(4.0, scheme.control_text))
             });
 
-        let mut popup = Popup::new((self.id.clone(), "popup"), trigger).anchor(Anchor::TopLeft);
+        let mut popup = Popup::new((self.id.clone(), "popup"), trigger)
+            .anchor(Anchor::TopLeft)
+            .flex_none();
         if open {
             let cells: Vec<AnyElement> = PALETTE
                 .iter()
@@ -2539,6 +2776,19 @@ impl RenderOnce for ColorPicker {
                                     .child(bevel_overlay(BevelStyle::Sunken, scheme)),
                             )
                             .child(div().flex().flex_col().gap(px(2.0)).children(custom_rows)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(4.0))
+                            .child(div().w(px(36.0)).child(Label::new("HEX:", scheme)))
+                            .child(
+                                div()
+                                    .w(px(84.0))
+                                    .child(TextBox::new(hex_input.clone(), scheme)),
+                            ),
                     )
                     .child(bevel_overlay(BevelStyle::Raised, scheme)),
             );
@@ -2895,7 +3145,8 @@ struct PropertyGridState {
     scroll: usize,
     cursor: usize,
     collapsed: HashSet<usize>,
-    edit: Option<(usize, String)>,
+    /// Row currently being edited in the inline gpui-base input.
+    edit: Option<usize>,
 }
 
 /// Indices of rows visible given collapsed category rows.
@@ -2988,12 +3239,70 @@ impl RenderOnce for PropertyGrid {
                 } else {
                     s.cursor.min(count - 1)
                 },
-                s.edit.clone(),
+                s.edit,
             )
         };
         let focus = focus_handle(&self.id, window, cx);
         let focused = focus.is_focused(window) && !disabled;
         let on_edit = self.on_edit;
+        // Inline editor: real gpui-base input (caret, selection,
+        // clipboard, IME). Enter / focus loss commit, Esc cancels.
+        let edit_input = inline_input(&self.id, window, cx);
+        let edit_cell = callback_cell::<(Option<PropertyEditHandler>, gpui_kit::FocusHandle)>(
+            &self.id,
+            "edit-callback",
+            window,
+            cx,
+        );
+        *edit_cell.borrow_mut() = Some((on_edit.clone(), focus.clone()));
+        let _edit_subscription =
+            window.use_keyed_state((self.id.clone(), "edit-subscription"), cx, |window, cx| {
+                let cell = edit_cell.clone();
+                let state = state.clone();
+                let input = edit_input.clone();
+                cx.subscribe_in(
+                    &edit_input.clone(),
+                    window,
+                    move |_, _, event, window, cx| {
+                        use gpui_kit::base::input::InputEvent;
+                        if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                            return;
+                        }
+                        let taken = state.update(cx, |s, cx| {
+                            let taken = s.edit.take();
+                            if taken.is_some() {
+                                cx.notify();
+                            }
+                            taken
+                        });
+                        if let Some(row) = taken {
+                            let value = input.read(cx).value().to_string();
+                            if let Some((handler, grid_focus)) = cell.borrow().clone() {
+                                grid_focus.focus(window, cx);
+                                if let Some(f) = handler {
+                                    f(row, value, window, cx);
+                                }
+                            }
+                        }
+                    },
+                )
+            });
+        let esc = crate::common::esc_intercept(&self.id, window, cx);
+        {
+            let cancel_state = state.clone();
+            let grid_focus = focus.clone();
+            let mut d = esc.borrow_mut();
+            d.active = edit.is_some();
+            d.inputs = vec![edit_input.clone()];
+            d.focus = None;
+            d.on_escape = Some(Rc::new(move |window, cx| {
+                cancel_state.update(cx, |s, cx| {
+                    s.edit = None;
+                    cx.notify();
+                });
+                grid_focus.focus(window, cx);
+            }));
+        }
 
         let row_elements: Vec<AnyElement> = (scroll..(scroll + visible).min(count))
             .map(|display_row| {
@@ -3045,14 +3354,10 @@ impl RenderOnce for PropertyGrid {
                         })
                         .into_any_element();
                 }
-                let editing = edit.as_ref().is_some_and(|(r, _)| *r == row_index);
-                let value_text = if editing {
-                    format!("{}|", edit.as_ref().map(|(_, t)| t.as_str()).unwrap_or(""))
-                } else {
-                    value.clone()
-                };
+                let editing = edit == Some(row_index);
                 let name_state = state.clone();
                 let value_state = state.clone();
+                let value_input = edit_input.clone();
                 let value_clone = value.clone();
                 div()
                     .id((self.id.clone(), format!("row-{display_row}")))
@@ -3109,20 +3414,36 @@ impl RenderOnce for PropertyGrid {
                             .flex()
                             .items_center()
                             .overflow_hidden()
-                            .when(!disabled, |d| {
-                                d.on_click(move |_, _, cx| {
+                            .when(!disabled && !editing, |d| {
+                                d.on_click(move |_, window, cx| {
                                     value_state.update(cx, |s, cx| {
                                         s.cursor = display_row;
-                                        s.edit = Some((row_index, value_clone.clone()));
+                                        s.edit = Some(row_index);
                                         cx.notify();
                                     });
+                                    crate::common::begin_inline_edit(
+                                        &value_input,
+                                        &value_clone,
+                                        window,
+                                        cx,
+                                    );
                                 })
                             })
-                            .child(
-                                Label::new(value_text, scheme)
-                                    .disabled(disabled)
-                                    .color(scheme.window_text),
-                            )
+                            .when(editing, |d| {
+                                d.child(
+                                    div()
+                                        .flex_1()
+                                        .h_full()
+                                        .child(gpui_kit::base::input::Input::new(&edit_input)),
+                                )
+                            })
+                            .when(!editing, |d| {
+                                d.child(
+                                    Label::new(value.clone(), scheme)
+                                        .disabled(disabled)
+                                        .color(scheme.window_text),
+                                )
+                            })
                             .when(editing, |d| {
                                 d.child(bevel_overlay(BevelStyle::Sunken, scheme))
                             }),
@@ -3143,7 +3464,7 @@ impl RenderOnce for PropertyGrid {
         let key_state = state.clone();
         let key_rows = self.rows.clone();
         let key_visible = visible_rows.clone();
-        let key_edit = on_edit.clone();
+        let key_input = edit_input.clone();
         let wheel_state = state.clone();
         let scroll_state = state.clone();
         let max_scroll = count.saturating_sub(visible);
@@ -3176,49 +3497,9 @@ impl RenderOnce for PropertyGrid {
                         if ks.modifiers.control || ks.modifiers.platform || ks.modifiers.alt {
                             return;
                         }
-                        let editing = key_state.read(cx).edit.clone();
-                        if let Some((row, text)) = editing {
-                            match ks.key.as_str() {
-                                "enter" => {
-                                    key_state.update(cx, |s, cx| {
-                                        s.edit = None;
-                                        cx.notify();
-                                    });
-                                    if let Some(f) = &key_edit {
-                                        f(row, text, window, cx);
-                                    }
-                                }
-                                "escape" => {
-                                    key_state.update(cx, |s, cx| {
-                                        s.edit = None;
-                                        cx.notify();
-                                    });
-                                }
-                                "backspace" => {
-                                    key_state.update(cx, |s, cx| {
-                                        if let Some((_, t)) = &mut s.edit {
-                                            t.pop();
-                                        }
-                                        cx.notify();
-                                    });
-                                }
-                                _ => {
-                                    if let Some(chars) = &ks.key_char
-                                        && !chars.is_empty()
-                                        && chars.chars().all(|c| !c.is_control())
-                                    {
-                                        key_state.update(cx, |s, cx| {
-                                            if let Some((_, t)) = &mut s.edit {
-                                                t.push_str(chars);
-                                            }
-                                            cx.notify();
-                                        });
-                                    } else {
-                                        return;
-                                    }
-                                }
-                            }
-                            cx.stop_propagation();
+                        // While editing, keys belong to the inline
+                        // input (Esc is intercepted separately).
+                        if key_state.read(cx).edit.is_some() {
                             return;
                         }
                         if count == 0 {
@@ -3260,9 +3541,12 @@ impl RenderOnce for PropertyGrid {
                                 } else {
                                     let value = key_rows[row_index].1.clone();
                                     key_state.update(cx, |s, cx| {
-                                        s.edit = Some((row_index, value));
+                                        s.edit = Some(row_index);
                                         cx.notify();
                                     });
+                                    crate::common::begin_inline_edit(
+                                        &key_input, &value, window, cx,
+                                    );
                                 }
                                 cx.stop_propagation();
                             }
@@ -3509,11 +3793,22 @@ struct TimerState {
     on_tick: Option<ClickHandler>,
 }
 
-/// Non-visual periodic timer. The first render spawns one background loop
-/// (keyed state prevents duplicates); later renders update the interval,
-/// running flag and handler the loop reads each tick. Note: removing the
-/// element from the tree does not stop the loop — set `running(false)`
-/// before removing it. The loop ends when its window closes.
+/// Whether the timer loop may fire another tick: the element must
+/// still be in the tree (its keyed state entity alive) and running.
+fn timer_may_tick(state_alive: bool, running: bool) -> bool {
+    state_alive && running
+}
+
+/// Non-visual periodic timer. The first render spawns one background
+/// loop (keyed state prevents duplicates); later renders update the
+/// interval, running flag and handler the loop reads each tick.
+///
+/// Removing the element from the tree stops the loop automatically:
+/// the loop holds only a weak reference to the keyed state entity,
+/// which GPUI drops once the element leaves the tree, and the next
+/// wake-up finds it gone and exits without firing. No
+/// `running(false)` is needed before removal. The loop also ends
+/// when its window closes.
 #[derive(IntoElement)]
 pub struct Timer {
     id: ElementId,
@@ -3565,27 +3860,40 @@ impl RenderOnce for Timer {
             }
         });
         if should_start {
-            let loop_state = state.clone();
+            // Weak only: a strong reference would keep the state (and
+            // thus the loop) alive after the element is removed.
+            let loop_state = state.downgrade();
             window
                 .spawn(cx, async move |cx| {
                     loop {
-                        let interval = match cx.update(|_, app| loop_state.read(app).interval_ms) {
-                            Ok(interval) => interval,
-                            Err(_) => break,
+                        let interval = match cx.update(|_, app| {
+                            loop_state
+                                .upgrade()
+                                .map(|state| state.read(app).interval_ms)
+                        }) {
+                            Ok(Some(interval)) => interval,
+                            // Element removed or window closed.
+                            _ => break,
                         };
                         cx.background_executor()
                             .timer(Duration::from_millis(interval.max(1)))
                             .await;
                         let tick = cx.update(|window, app| {
+                            let Some(state) = loop_state.upgrade() else {
+                                return false;
+                            };
                             let (running, handler) = {
-                                let s = loop_state.read(app);
+                                let s = state.read(app);
                                 (s.running, s.on_tick.clone())
                             };
-                            if running && let Some(f) = handler {
+                            if timer_may_tick(true, running)
+                                && let Some(f) = handler
+                            {
                                 f(window, app);
                             }
+                            true
                         });
-                        if tick.is_err() {
+                        if !matches!(tick, Ok(true)) {
                             break;
                         }
                     }
@@ -3644,6 +3952,19 @@ mod tests {
         assert_eq!(PALETTE.len(), 48);
     }
 
+    #[cfg(feature = "colorpicker")]
+    #[test]
+    fn hex_color_parsing() {
+        assert_eq!(parse_hex_color("#FF8000"), Some(Rgb(0xff8000)));
+        assert_eq!(parse_hex_color("00ff00"), Some(Rgb(0x00ff00)));
+        assert_eq!(parse_hex_color(" #000080 "), Some(Rgb(0x000080)));
+        assert_eq!(parse_hex_color("#fff"), None);
+        assert_eq!(parse_hex_color("#GGGGGG"), None);
+        assert_eq!(parse_hex_color(""), None);
+        assert_eq!(parse_hex_color("#1234567"), None);
+        assert_eq!(parse_hex_color("red"), None);
+    }
+
     #[test]
     fn property_rows_collapse() {
         let rows = vec![
@@ -3673,6 +3994,17 @@ mod tests {
         assert!(x1 - x0 > 18.0);
         let (x0, x1) = shape_span(ShapeKind::Oval, 20.0, 10.0, 0.0).unwrap();
         assert!(x1 - x0 < 12.0);
+    }
+
+    #[test]
+    fn timer_stops_when_removed() {
+        // Element in tree + running: ticks.
+        assert!(timer_may_tick(true, true));
+        // Removed from tree (weak state gone): never ticks again,
+        // even though running was left true.
+        assert!(!timer_may_tick(false, true));
+        assert!(!timer_may_tick(true, false));
+        assert!(!timer_may_tick(false, false));
     }
 
     #[test]

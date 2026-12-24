@@ -32,7 +32,7 @@ Common Controls (comctl32) of the Windows 98 era, and the Win98 shell.
 | ContextMenu | impl | right-click / Shift+F10, same popup behavior as Menu |
 | Window chrome (caption, buttons, frame) | impl | Windows: window_control_area (HTCAPTION/HT*BUTTON) drag, dblclick + button max/restore toggle, restore glyph, no frame bevel when maximized; other platforms: slop drag + zoom toggle |
 | Dialog frame (fixed, no max) | impl | DialogFrame, caption + close only, Esc |
-| MDI client + child windows | impl | MdiClient/MdiChild, caption drag, activation; minimize/maximize callbacks only (no icon strip) |
+| MDI client + child windows | impl | MdiClient/MdiChild, caption drag with pointer capture, controlled position + on_position_change, activation; minimize/maximize callbacks only (no icon strip) |
 | Separator (etched line) | impl | via BevelStyle |
 | ToolTip (pale yellow #ffffe1) | impl | 500ms hover delay |
 | Icon / PictureBox | impl | 32 own pixel icons, grayscale variant, PictureBox sunken frame |
@@ -48,9 +48,9 @@ Common Controls (comctl32) of the Windows 98 era, and the Win98 shell.
 | TreeView (dotted lines, +/- boxes) | impl | keyboard, icons, virtualized rows, wheel+scrollbar |
 | ListView (icon/small/list/details) | impl | 4 modes, header sort callback, type-ahead, virtualized (300 items in gallery) |
 | Header control | impl | standalone, sort arrow, pressed bevel; no column drag-resize |
-| TrackBar / Slider (ticks) | impl | pointer thumb, tick snap, drag + keyboard |
+| TrackBar / Slider (ticks) | impl | pointer thumb, tick snap, drag with pointer capture + keyboard |
 | UpDown / SpinBox (NumericUpDown, ButtonSpinner) | impl | type-to-edit, spin buttons; no press-and-hold repeat |
-| Rebar (band grip) | impl | bands with gripper + etched separator |
+| Rebar (band grip) | impl | bands with gripper + etched separator; gripper drag (capture) reports delta, drop reorders |
 | HotKey control | impl | combination capture, Esc/Backspace clears |
 | Animation control | impl | own 8-frame pixel artwork, 180ms timer, click/Space toggle |
 | DateTimePicker | impl | MonthCal popup, Esc/outside-click cancel restores; no direct digit entry |
@@ -58,40 +58,40 @@ Common Controls (comctl32) of the Windows 98 era, and the Win98 shell.
 | IPAddress control | impl | 4 fields, 255 clamp, auto-advance |
 | Pager control | impl | scroll buttons + wheel, ends disable |
 | ComboBoxEx (icons in combo) | impl | same popup behavior as ComboBox |
-| SplitButton / DropDownButton | impl | menu popup, Esc/outside-click dismiss |
+| SplitButton / DropDownButton | impl | shared MenuPopup, whole triangle zone clickable, Alt+Down/F4 (DropDown also Space/Enter), Esc/outside-click dismiss |
 | Expander / HeaderedContentControl | impl | classic header, keyboard toggle |
 | ToggleButton / ToggleSwitch (classic rendering) | impl | sunken toggle / classic switch track |
-| AutoCompleteBox | impl | filter popup over 300 candidates, keyboard |
-| GridSplitter / SplitView | impl | drag ratio, keyboard |
+| AutoCompleteBox | impl | gpui-base Input editing (caret/selection/clipboard/IME), filter popup over 300 candidates, keyboard |
+| GridSplitter / SplitView | impl | drag ratio with pointer capture, keyboard |
 | Carousel / TransitioningContentControl | impl | classic skin, dots, arrows, keyboard |
-| DataGrid | impl | `datagrid` feature; virtualized 300 rows, sort, inline edit |
-| ColorPicker | impl | `colorpicker` feature; palette popup + RGB fields |
+| DataGrid | impl | `datagrid` feature; virtualized 300 rows, sort, inline Input edit (select-all, Enter/blur commit, Esc cancel) |
+| ColorPicker | impl | `colorpicker` feature; palette popup + RGB steppers + HEX input (invalid reverts) |
 | Dock panels | impl | `dock` feature; tabs, collapse, split; no drag redocking |
-| Property grid | impl | virtualized, inline edit, category rows |
+| Property grid | impl | virtualized, inline Input edit (select-all, Enter/blur commit, Esc cancel), category rows |
 | Shape (VB6: rect/circle/line) | impl | rect/rounded/circle/oval/line/triangle, fill+stroke |
-| Timer (VB6, non-visual) | impl | real interval ticks, gallery counter |
+| Timer (VB6, non-visual) | impl | real interval ticks; removing the element stops the loop (weak state) |
 
 ## Dialogs
 
 | Dialog | Status | Notes |
 |---|---|---|
 | MessageBox (icons, buttons) | impl | sounds later |
-| InputBox | impl | prompt + edit, Enter/Esc |
+| InputBox | impl | prompt + edit, controlled value + on_change, Enter/Esc (one Esc even with input focus; IME cancel first) |
 | AboutDialog | impl | app/version/copyright, system info lines |
-| FontDialog | impl | family/style/size lists, preview, effects |
+| FontDialog | impl | family/style/size lists, preview, effects, controlled value + on_change |
 | ColorDialog | impl | basic + custom colors, RGB fields, preview |
 | Open/Save file dialog (classic) | impl | data-driven (no direct FS access), navigate callback, type filter |
 | Find/Replace dialog | impl | direction/match-case/whole-word options |
 | Print / PageSetup dialog | impl | printer/range/copies; paper/orientation/margins |
-| Folder browser (tree) | impl | folder tree, new-folder callback |
+| Folder browser (tree) | impl | folder tree, controlled selected + on_select, new-folder callback |
 
 ## Shell (`shell` feature, later)
 
 | Piece | Status | Notes |
 |---|---|---|
-| Desktop (teal, icons, selection) | impl | selection, double-click open, keyboard |
-| Taskbar (Start button, task buttons) | impl | own Start flag artwork, pressed active task |
-| Start menu | impl | banner, items, keyboard, Esc/outside-click dismiss |
+| Desktop (teal, icons, selection) | impl | selection, double-click open, keyboard; column wrap from measured container height |
+| Taskbar (Start button, task buttons) | impl | own Start flag artwork, pressed active task; start_menu items make it own the start menu (toggle, placement, Esc/outside close) |
+| Start menu | impl | banner, items, keyboard, Esc/outside-click dismiss; via Taskbar or standalone |
 | Tray + clock | impl | sunken tray, icons + clock text |
 | Desktop icon label (transparent, selected navy) | impl | transparent label, navy when selected |
 

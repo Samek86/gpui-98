@@ -78,11 +78,12 @@ pub use extended::{
 pub use extended::{DockPane, DockPanel};
 pub use icon::{IconKind, PictureBox, icon};
 pub use label::Label;
-pub use menu::{ContextMenu, Menu, MenuBar, MenuItem};
+pub use menu::{ContextMenu, Menu, MenuBar, MenuItem, MenuPopup};
 pub use metrics::UiScale;
 #[cfg(feature = "shell")]
 pub use shell::{
-    Desktop, DesktopIcon, MdiChild, MdiClient, StartMenu, StartMenuItem, TaskItem, Taskbar, Tray,
+    Desktop, DesktopIcon, MdiChild, MdiClient, PositionHandler, StartMenu, StartMenuItem, TaskItem,
+    Taskbar, Tray,
 };
 pub use theme::{Rgb, Scheme};
 pub use window_frame::ClassicWindow;
@@ -94,7 +95,7 @@ pub mod prelude {
     pub use crate::dialogs::*;
     pub use crate::extended::*;
     pub use crate::icon::{IconKind, PictureBox, icon};
-    pub use crate::menu::{ContextMenu, Menu, MenuBar, MenuItem};
+    pub use crate::menu::{ContextMenu, Menu, MenuBar, MenuItem, MenuPopup};
     #[cfg(feature = "shell")]
     pub use crate::shell::*;
     pub use crate::window_frame::ClassicWindow;

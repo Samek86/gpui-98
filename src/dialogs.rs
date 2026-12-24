@@ -42,8 +42,8 @@ fn update<T: 'static>(state: &Entity<T>, cx: &mut App, f: impl FnOnce(&mut T)) {
 }
 
 /// A gpui-base single-line input state created once per dialog id and
-/// seeded with `initial`. Later changes to the builder value are ignored
-/// (uncontrolled), like the other classic controls.
+/// seeded with `initial`. Controlled dialogs reconcile later builder
+/// values into it themselves (see InputBox).
 fn input_state(
     id: &ElementId,
     key: &'static str,
@@ -330,6 +330,7 @@ pub struct DialogFrame {
     scheme: Scheme,
     width: Option<f32>,
     on_close: Option<ClickHandler>,
+    inputs: Vec<Entity<InputState>>,
     children: Vec<AnyElement>,
 }
 
@@ -341,8 +342,16 @@ impl DialogFrame {
             scheme,
             width: None,
             on_close: None,
+            inputs: Vec::new(),
             children: Vec::new(),
         }
+    }
+    /// Text inputs inside the dialog. One Esc press closes the
+    /// dialog even while an input has focus, except that cancelling
+    /// an IME composition takes priority, like Windows.
+    pub fn inputs(mut self, inputs: Vec<Entity<InputState>>) -> Self {
+        self.inputs = inputs;
+        self
     }
     pub fn width(mut self, width: f32) -> Self {
         self.width = Some(width);
@@ -366,6 +375,19 @@ impl RenderOnce for DialogFrame {
         let focus = focus_handle(&self.id, window, cx);
         let on_close = self.on_close;
         let key_close = on_close.clone();
+        // Esc interceptor: a single press closes the dialog even
+        // when a text input would consume it first; IME composition
+        // cancel wins the press instead (suppress flag then stops
+        // the bubble handler below from also closing).
+        let esc = crate::common::esc_intercept(&self.id, window, cx);
+        {
+            let mut d = esc.borrow_mut();
+            d.active = on_close.is_some();
+            d.inputs = self.inputs.clone();
+            d.focus = Some(focus.clone());
+            d.on_escape = on_close.clone();
+        }
+        let esc_bubble = esc.clone();
         base_font(scheme)
             .id(self.id.clone())
             .relative()
@@ -377,6 +399,11 @@ impl RenderOnce for DialogFrame {
             .track_focus(&focus.tab_index(0).tab_stop(false))
             .on_key_down(move |event, window, cx| {
                 if event.keystroke.key == "escape" {
+                    if crate::common::esc_suppressed(&esc_bubble) {
+                        // This press cancelled IME composition only.
+                        cx.stop_propagation();
+                        return;
+                    }
                     if let Some(f) = &key_close {
                         f(window, cx);
                     }
@@ -443,6 +470,7 @@ pub struct InputBox {
     value: String,
     on_ok: Option<StringHandler>,
     on_cancel: Option<ClickHandler>,
+    on_change: Option<StringHandler>,
 }
 
 impl InputBox {
@@ -460,10 +488,18 @@ impl InputBox {
             value: String::new(),
             on_ok: None,
             on_cancel: None,
+            on_change: None,
         }
     }
+    /// Controlled value: external changes rewrite the field (without
+    /// disturbing the caret when the parent echoes typing back), and
+    /// edits report through `on_change`.
     pub fn value(mut self, value: impl Into<String>) -> Self {
         self.value = value.into();
+        self
+    }
+    pub fn on_change(mut self, f: impl Fn(String, &mut Window, &mut App) + 'static) -> Self {
+        self.on_change = Some(Rc::new(f));
         self
     }
     pub fn on_ok(mut self, f: impl Fn(String, &mut Window, &mut App) + 'static) -> Self {
@@ -480,6 +516,48 @@ impl RenderOnce for InputBox {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = self.scheme;
         let input = input_state(&self.id, "input", &self.value, window, cx);
+        // Controlled sync + change reporting.
+        let sync = window.use_keyed_state((self.id.clone(), "value-sync"), cx, |_, _| {
+            (String::new(), false)
+        });
+        let prop_changed = sync.update(cx, |s, _| {
+            let changed = !s.1 || s.0 != self.value;
+            if changed {
+                s.0 = self.value.clone();
+                s.1 = true;
+            }
+            changed
+        });
+        if prop_changed && input_value(&input, cx) != self.value {
+            set_input(&input, self.value.clone(), window, cx);
+        }
+        let change_cell = crate::common::callback_cell::<Option<StringHandler>>(
+            &self.id,
+            "change-callback",
+            window,
+            cx,
+        );
+        *change_cell.borrow_mut() = Some(self.on_change.clone());
+        let _change_subscription = window.use_keyed_state(
+            (self.id.clone(), "change-subscription"),
+            cx,
+            |window, cx| {
+                let cell = change_cell.clone();
+                let sync = sync.clone();
+                let input = input.clone();
+                cx.subscribe_in(&input.clone(), window, move |_, _, event, window, cx| {
+                    use gpui_kit::base::input::InputEvent;
+                    if !matches!(event, InputEvent::Change) {
+                        return;
+                    }
+                    let value = input_value(&input, cx);
+                    sync.update(cx, |s, _| s.0 = value.clone());
+                    if let Some(Some(f)) = cell.borrow().clone() {
+                        f(value, window, cx);
+                    }
+                })
+            },
+        );
         let on_ok = self.on_ok;
         let on_cancel = self.on_cancel;
         let ok_click: ClickHandler = {
@@ -495,6 +573,7 @@ impl RenderOnce for InputBox {
         let key_cancel = on_cancel.clone();
         let frame = DialogFrame::new(self.id.clone(), self.title, scheme)
             .width(320.0)
+            .inputs(vec![input.clone()])
             .on_close({
                 let on_cancel = on_cancel.clone();
                 move |window, cx| {
@@ -762,6 +841,33 @@ struct FontState {
     size: usize,
     strike: bool,
     underline: bool,
+    last_prop: Option<FontChoice>,
+}
+
+fn font_choice_of(state: &FontState) -> FontChoice {
+    FontChoice {
+        family: FONT_FAMILIES[state.family.min(FONT_FAMILIES.len() - 1)].to_string(),
+        size: FONT_SIZES[state.size.min(FONT_SIZES.len() - 1)],
+        bold: state.style >= 2,
+        italic: state.style % 2 == 1,
+    }
+}
+
+fn apply_font_choice(state: &mut FontState, choice: &FontChoice) {
+    state.family = FONT_FAMILIES
+        .iter()
+        .position(|f| *f == choice.family)
+        .unwrap_or(0);
+    state.style = match (choice.bold, choice.italic) {
+        (false, false) => 0,
+        (false, true) => 1,
+        (true, false) => 2,
+        (true, true) => 3,
+    };
+    state.size = FONT_SIZES
+        .iter()
+        .position(|s| *s == choice.size)
+        .unwrap_or(3);
 }
 
 #[derive(IntoElement)]
@@ -772,6 +878,7 @@ pub struct FontDialog {
     value: FontChoice,
     on_ok: Option<Rc<dyn Fn(FontChoice, &mut Window, &mut App)>>,
     on_cancel: Option<ClickHandler>,
+    on_change: Option<Rc<dyn Fn(FontChoice, &mut Window, &mut App)>>,
 }
 
 impl FontDialog {
@@ -782,11 +889,17 @@ impl FontDialog {
             value: FontChoice::default(),
             on_ok: None,
             on_cancel: None,
+            on_change: None,
         }
     }
-    /// Initial selection (read once, when the dialog first renders).
+    /// Controlled selection: external changes move the lists, and
+    /// picking in the dialog reports through `on_change`.
     pub fn value(mut self, value: FontChoice) -> Self {
         self.value = value;
+        self
+    }
+    pub fn on_change(mut self, f: impl Fn(FontChoice, &mut Window, &mut App) + 'static) -> Self {
+        self.on_change = Some(Rc::new(f));
         self
     }
     pub fn on_ok(mut self, f: impl Fn(FontChoice, &mut Window, &mut App) + 'static) -> Self {
@@ -803,24 +916,38 @@ impl RenderOnce for FontDialog {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = self.scheme;
         let initial = self.value.clone();
-        let state = window.use_keyed_state((self.id.clone(), "state"), cx, move |_, _| FontState {
-            family: FONT_FAMILIES
-                .iter()
-                .position(|f| *f == initial.family)
-                .unwrap_or(0),
-            style: match (initial.bold, initial.italic) {
-                (false, false) => 0,
-                (false, true) => 1,
-                (true, false) => 2,
-                (true, true) => 3,
-            },
-            size: FONT_SIZES
-                .iter()
-                .position(|s| *s == initial.size)
-                .unwrap_or(3),
-            strike: false,
-            underline: false,
+        let state = window.use_keyed_state((self.id.clone(), "state"), cx, move |_, _| {
+            let mut state = FontState {
+                family: 0,
+                style: 0,
+                size: 3,
+                strike: false,
+                underline: false,
+                last_prop: None,
+            };
+            apply_font_choice(&mut state, &initial);
+            state
         });
+        // Controlled sync: adopt external value changes.
+        if state.read(cx).last_prop.as_ref() != Some(&self.value) {
+            let value = self.value.clone();
+            state.update(cx, |s, _| {
+                apply_font_choice(s, &value);
+                s.last_prop = Some(value);
+            });
+        }
+        let on_change = self.on_change.clone();
+        let notify_change = {
+            let state = state.clone();
+            let on_change = on_change.clone();
+            Rc::new(move |window: &mut Window, cx: &mut App| {
+                let choice = font_choice_of(state.read(cx));
+                state.update(cx, |s, _| s.last_prop = Some(choice.clone()));
+                if let Some(f) = &on_change {
+                    f(choice, window, cx);
+                }
+            }) as ClickHandler
+        };
         let (family, style, size_idx, strike, underline) = {
             let s = state.read(cx);
             (s.family, s.style, s.size, s.strike, s.underline)
@@ -865,7 +992,13 @@ impl RenderOnce for FontDialog {
                 .items(FONT_FAMILIES.iter().map(|f| f.to_string()).collect())
                 .selected(Some(family))
                 .height(132.0)
-                .on_select(move |i, _, cx| update(&state, cx, |s| s.family = i))
+                .on_select({
+                    let notify = notify_change.clone();
+                    move |i, window, cx| {
+                        update(&state, cx, |s| s.family = i);
+                        notify(window, cx);
+                    }
+                })
                 .into_any_element()
         };
         let style_list = {
@@ -874,7 +1007,13 @@ impl RenderOnce for FontDialog {
                 .items(FONT_STYLES.iter().map(|f| f.to_string()).collect())
                 .selected(Some(style))
                 .height(66.0)
-                .on_select(move |i, _, cx| update(&state, cx, |s| s.style = i))
+                .on_select({
+                    let notify = notify_change.clone();
+                    move |i, window, cx| {
+                        update(&state, cx, |s| s.style = i);
+                        notify(window, cx);
+                    }
+                })
                 .into_any_element()
         };
         let size_list = {
@@ -888,7 +1027,13 @@ impl RenderOnce for FontDialog {
                 )
                 .selected(Some(size_idx))
                 .height(132.0)
-                .on_select(move |i, _, cx| update(&state, cx, |s| s.size = i))
+                .on_select({
+                    let notify = notify_change.clone();
+                    move |i, window, cx| {
+                        update(&state, cx, |s| s.size = i);
+                        notify(window, cx);
+                    }
+                })
                 .into_any_element()
         };
         let preview = div()
@@ -1783,6 +1928,7 @@ impl RenderOnce for FileDialog {
         });
         let frame = DialogFrame::new(self.id.clone(), title, scheme)
             .width(500.0)
+            .inputs(vec![name_input.clone()])
             .on_close({
                 let on_cancel = on_cancel.clone();
                 move |window, cx| {
@@ -2097,6 +2243,7 @@ impl RenderOnce for FindReplaceDialog {
             scheme,
         )
         .width(420.0)
+        .inputs(vec![find_input.clone(), replace_input.clone()])
         .on_close({
             let on_close = on_close.clone();
             move |window, cx| {
@@ -2835,6 +2982,7 @@ fn tree_lines(row: &TreeRow, scheme: Scheme) -> AnyElement {
 struct FolderState {
     expanded: HashSet<String>,
     selected: String,
+    last_prop: Option<Option<String>>,
 }
 
 #[derive(IntoElement)]
@@ -2846,6 +2994,7 @@ pub struct FolderBrowserDialog {
     on_ok: Option<StringHandler>,
     on_cancel: Option<ClickHandler>,
     on_new_folder: Option<StringHandler>,
+    on_select: Option<StringHandler>,
 }
 
 impl FolderBrowserDialog {
@@ -2858,6 +3007,7 @@ impl FolderBrowserDialog {
             on_ok: None,
             on_cancel: None,
             on_new_folder: None,
+            on_select: None,
         }
     }
     /// The tree to browse; a small sample tree is used when unset.
@@ -2865,9 +3015,15 @@ impl FolderBrowserDialog {
         self.folders = folders;
         self
     }
-    /// Initially selected path (read once).
+    /// Controlled selected path: external changes move the
+    /// selection (expanding ancestors), and picking in the tree
+    /// reports through `on_select`.
     pub fn selected(mut self, path: impl Into<String>) -> Self {
         self.selected = Some(path.into());
+        self
+    }
+    pub fn on_select(mut self, f: impl Fn(String, &mut Window, &mut App) + 'static) -> Self {
+        self.on_select = Some(Rc::new(f));
         self
     }
     pub fn on_ok(mut self, f: impl Fn(String, &mut Window, &mut App) + 'static) -> Self {
@@ -2902,7 +3058,33 @@ impl RenderOnce for FolderBrowserDialog {
             window.use_keyed_state((self.id.clone(), "state"), cx, move |_, _| FolderState {
                 expanded: root_paths.into_iter().collect(),
                 selected: initial_selected,
+                last_prop: None,
             });
+        // Controlled sync: adopt external selection changes.
+        if state.read(cx).last_prop.as_ref() != Some(&self.selected) {
+            let prop = self.selected.clone();
+            state.update(cx, |s, _| {
+                if let Some(path) = &prop {
+                    s.selected = path.clone();
+                    for ancestor in ancestors(path) {
+                        s.expanded.insert(ancestor);
+                    }
+                }
+                s.last_prop = Some(prop);
+            });
+        }
+        let on_select = self.on_select.clone();
+        let report_select = {
+            let state = state.clone();
+            let on_select = on_select.clone();
+            Rc::new(move |window: &mut Window, cx: &mut App| {
+                let selected = state.read(cx).selected.clone();
+                state.update(cx, |s, _| s.last_prop = Some(Some(selected.clone())));
+                if let Some(f) = &on_select {
+                    f(selected, window, cx);
+                }
+            }) as ClickHandler
+        };
         let (expanded, selected) = {
             let s = state.read(cx);
             (s.expanded.clone(), s.selected.clone())
@@ -2935,6 +3117,7 @@ impl RenderOnce for FolderBrowserDialog {
             .map(|(i, row)| {
                 let is_sel = row.path == selected;
                 let click_state = state.clone();
+                let click_report = report_select.clone();
                 let box_state = state.clone();
                 let path = row.path.clone();
                 let box_path = row.path.clone();
@@ -2951,7 +3134,7 @@ impl RenderOnce for FolderBrowserDialog {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .on_click(move |event, _, cx| {
+                    .on_click(move |event, window, cx| {
                         let double = event.click_count() >= 2;
                         update(&click_state, cx, |s| {
                             s.selected = path.clone();
@@ -2959,6 +3142,7 @@ impl RenderOnce for FolderBrowserDialog {
                                 s.expanded.insert(path.clone());
                             }
                         });
+                        click_report(window, cx);
                     })
                     .child(tree_lines(row, scheme))
                     .child(
@@ -3024,6 +3208,7 @@ impl RenderOnce for FolderBrowserDialog {
                 .map(|r| (r.path.clone(), r.has_children, r.expanded, r.depth))
                 .collect();
             let ok_click = ok_click.clone();
+            let key_report = report_select.clone();
             div()
                 .id((self.id.clone(), "tree"))
                 .relative()
@@ -3081,9 +3266,14 @@ impl RenderOnce for FolderBrowserDialog {
                                 update(&state, cx, |s| s.selected = paths[parent].0.clone());
                             }
                         }
-                        "enter" => ok_click(window, cx),
+                        "enter" => {
+                            ok_click(window, cx);
+                            cx.stop_propagation();
+                            return;
+                        }
                         _ => return,
                     }
+                    key_report(window, cx);
                     cx.stop_propagation();
                 })
                 .children(row_elements)

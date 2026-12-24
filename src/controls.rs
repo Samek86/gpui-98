@@ -1794,10 +1794,47 @@ impl RenderOnce for ScrollBar {
         let track_bounds = bounds_state.clone();
         let down_bounds = bounds_state.clone();
         let drag_state = dragging.clone();
-        let move_state = dragging.clone();
-        let up_state = dragging.clone();
         let track_change = on_change.clone();
-        let thumb_change = on_change.clone();
+        let is_dragging = *dragging.read(cx);
+        // Shared with the capture overlay: thumb dragging keeps
+        // tracking outside the track and ends on mouse-up anywhere.
+        let move_handler: crate::common::DragMoveHandler = {
+            let move_state = dragging.clone();
+            let move_bounds = bounds_state.clone();
+            let thumb_change = on_change.clone();
+            Rc::new(move |event, window, cx| {
+                if !*move_state.read(cx) {
+                    return;
+                }
+                let bounds = *move_bounds.read(cx);
+                let (pos, start, len) = if vertical {
+                    (
+                        f32::from(event.position.y),
+                        f32::from(bounds.origin.y),
+                        f32::from(bounds.size.height),
+                    )
+                } else {
+                    (
+                        f32::from(event.position.x),
+                        f32::from(bounds.origin.x),
+                        f32::from(bounds.size.width),
+                    )
+                };
+                if len <= 0.0 || fraction >= 1.0 {
+                    return;
+                }
+                let rel = ((pos - start) / len - fraction / 2.0) / (1.0 - fraction);
+                if let Some(f) = &thumb_change {
+                    f(rel.clamp(0.0, 1.0), window, cx);
+                }
+            })
+        };
+        let up_handler: crate::common::ClickHandler = {
+            let up_state = dragging.clone();
+            Rc::new(move |_, cx| set_bool(&up_state, false, cx))
+        };
+        let overlay_move = move_handler.clone();
+        let overlay_up = up_handler.clone();
         let track = div()
             .id((self.id.clone(), "track"))
             .relative()
@@ -1871,34 +1908,9 @@ impl RenderOnce for ScrollBar {
                         set_bool(&drag_state, true, cx);
                         cx.stop_propagation();
                     })
-                    .on_mouse_move(move |event, window, cx| {
-                        if !*move_state.read(cx) {
-                            return;
-                        }
-                        let bounds = *bounds_state.read(cx);
-                        let (pos, start, len) = if vertical {
-                            (
-                                f32::from(event.position.y),
-                                f32::from(bounds.origin.y),
-                                f32::from(bounds.size.height),
-                            )
-                        } else {
-                            (
-                                f32::from(event.position.x),
-                                f32::from(bounds.origin.x),
-                                f32::from(bounds.size.width),
-                            )
-                        };
-                        if len <= 0.0 || fraction >= 1.0 {
-                            return;
-                        }
-                        let rel = ((pos - start) / len - fraction / 2.0) / (1.0 - fraction);
-                        if let Some(f) = &thumb_change {
-                            f(rel.clamp(0.0, 1.0), window, cx);
-                        }
-                    })
-                    .on_mouse_up(MouseButton::Left, move |_, _, cx| {
-                        set_bool(&up_state, false, cx);
+                    .on_mouse_move(move |event, window, cx| move_handler(event, window, cx))
+                    .on_mouse_up(MouseButton::Left, move |_, window, cx| {
+                        up_handler(window, cx)
                     })
                     .child(bevel_overlay(BevelStyle::Raised, scheme)),
             );
@@ -1910,12 +1922,21 @@ impl RenderOnce for ScrollBar {
         };
         base_font(scheme)
             .id(self.id.clone())
+            .relative()
             .flex()
             .when(vertical, |d| d.flex_col().w(px(metrics::SCROLLBAR_SIZE)))
             .when(!vertical, |d| d.flex_row().h(px(metrics::SCROLLBAR_SIZE)))
             .child(arrow((self.id.clone(), "a1"), first, -0.1))
             .child(track)
-            .child(arrow((self.id, "a2"), second, 0.1))
+            .child(arrow((self.id.clone(), "a2"), second, 0.1))
+            .when(is_dragging, |d| {
+                d.child(crate::common::drag_overlay(
+                    (self.id.clone(), "capture").into(),
+                    window,
+                    overlay_move,
+                    overlay_up,
+                ))
+            })
     }
 }
 

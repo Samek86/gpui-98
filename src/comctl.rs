@@ -24,7 +24,7 @@ use gpui_kit::{
 use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
 
 use crate::bevel::{BevelStyle, bevel_overlay, focus_rect_overlay};
-use crate::common::{base_font, focus_handle, keyed, scroll_start};
+use crate::common::{base_font, drag_overlay, focus_handle, keyed, scroll_start};
 use crate::controls::{ScrollBar, Triangle};
 use crate::icon::{IconKind, icon};
 use crate::label::Label;
@@ -1941,19 +1941,42 @@ impl RenderOnce for TrackBar {
         let disabled = self.disabled;
         let value = snap_track(self.value, self.ticks);
         let ticks = self.ticks;
-        let (_entity, state) = shared::<TrackState>(&self.id, "state", window, cx);
+        let (entity, state) = shared::<TrackState>(&self.id, "state", window, cx);
+        let dragging = state.borrow().dragging;
         let focus = focus_handle(&self.id, window, cx);
         let focused = focus.is_focused(window) && !disabled;
         let on_change = self.on_change;
 
         let bounds_state = state.clone();
         let down_state = state.clone();
+        let down_entity = entity.clone();
         let down_focus = focus.clone();
         let down_change = on_change.clone();
-        let move_state = state.clone();
-        let move_change = on_change.clone();
-        let up_state = state.clone();
         let key_change = on_change.clone();
+        // Shared with the capture overlay so dragging keeps tracking
+        // outside the track (Win32 SetCapture semantics).
+        let move_handler: crate::common::DragMoveHandler = {
+            let move_state = state.clone();
+            let move_change = on_change.clone();
+            Rc::new(move |event, window, cx| {
+                if move_state.borrow().dragging {
+                    let next = track_value_at(&move_state, f32::from(event.position.x), ticks);
+                    if let Some(f) = &move_change {
+                        f(next, window, cx);
+                    }
+                }
+            })
+        };
+        let up_handler: crate::common::ClickHandler = {
+            let up_state = state.clone();
+            let up_entity = entity.clone();
+            Rc::new(move |_, cx| {
+                up_state.borrow_mut().dragging = false;
+                notify(&up_entity, cx);
+            })
+        };
+        let overlay_move = move_handler.clone();
+        let overlay_up = up_handler.clone();
         base_font(scheme)
             .id(self.id.clone())
             .relative()
@@ -1964,22 +1987,15 @@ impl RenderOnce for TrackBar {
                     .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                         down_focus.focus(window, cx);
                         down_state.borrow_mut().dragging = true;
+                        notify(&down_entity, cx);
                         let next = track_value_at(&down_state, f32::from(event.position.x), ticks);
                         if let Some(f) = &down_change {
                             f(next, window, cx);
                         }
                     })
-                    .on_mouse_move(move |event, window, cx| {
-                        if move_state.borrow().dragging {
-                            let next =
-                                track_value_at(&move_state, f32::from(event.position.x), ticks);
-                            if let Some(f) = &move_change {
-                                f(next, window, cx);
-                            }
-                        }
-                    })
-                    .on_mouse_up(MouseButton::Left, move |_, _, _| {
-                        up_state.borrow_mut().dragging = false;
+                    .on_mouse_move(move |event, window, cx| move_handler(event, window, cx))
+                    .on_mouse_up(MouseButton::Left, move |_, window, cx| {
+                        up_handler(window, cx)
                     })
                     .on_key_down(move |event, window, cx| {
                         let step = if ticks >= 2 {
@@ -2020,6 +2036,14 @@ impl RenderOnce for TrackBar {
             .child(track_paint(scheme, value, ticks, disabled))
             .when(focused, |d| {
                 d.child(focus_rect_overlay(0.0, scheme.control_text))
+            })
+            .when(dragging && !disabled, |d| {
+                d.child(drag_overlay(
+                    (self.id.clone(), "capture").into(),
+                    window,
+                    overlay_move,
+                    overlay_up,
+                ))
             })
     }
 }
@@ -2336,12 +2360,25 @@ impl RenderOnce for Rebar {
     }
 }
 
+#[derive(Default)]
+struct RebarBandState {
+    dragging: bool,
+    start_y: f32,
+    dy: f32,
+}
+
 /// One rebar band: gripper strip on the left, children (toolbar etc.)
-/// after it, etched line underneath.
+/// after it, etched line underneath. Dragging the gripper moves the
+/// band with the pointer (capture overlay, so it tracks outside the
+/// band) and reports the cumulative vertical delta through
+/// `on_drag`; `on_drop` receives the final delta so the caller can
+/// reorder bands. The band snaps back when dropped.
 #[derive(IntoElement)]
 pub struct RebarBand {
     id: ElementId,
     scheme: Scheme,
+    on_drag: Option<crate::common::ChangeHandler>,
+    on_drop: Option<crate::common::ChangeHandler>,
     children: Vec<AnyElement>,
 }
 
@@ -2350,8 +2387,18 @@ impl RebarBand {
         Self {
             id: id.into(),
             scheme,
+            on_drag: None,
+            on_drop: None,
             children: Vec::new(),
         }
+    }
+    pub fn on_drag(mut self, f: impl Fn(f32, &mut Window, &mut App) + 'static) -> Self {
+        self.on_drag = Some(Rc::new(f));
+        self
+    }
+    pub fn on_drop(mut self, f: impl Fn(f32, &mut Window, &mut App) + 'static) -> Self {
+        self.on_drop = Some(Rc::new(f));
+        self
     }
 }
 
@@ -2362,11 +2409,62 @@ impl ParentElement for RebarBand {
 }
 
 impl RenderOnce for RebarBand {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = self.scheme;
+        let (entity, state) = shared::<RebarBandState>(&self.id, "state", window, cx);
+        let (dragging, dy) = {
+            let s = state.borrow();
+            (s.dragging, s.dy)
+        };
+        let on_drag = self.on_drag;
+        let on_drop = self.on_drop;
+        let down_state = state.clone();
+        let down_entity = entity.clone();
+        let move_handler: crate::common::DragMoveHandler = {
+            let move_state = state.clone();
+            let move_entity = entity.clone();
+            let move_drag = on_drag.clone();
+            Rc::new(move |event, window, cx| {
+                let delta = {
+                    let mut s = move_state.borrow_mut();
+                    if !s.dragging {
+                        return;
+                    }
+                    s.dy = f32::from(event.position.y) - s.start_y;
+                    s.dy
+                };
+                notify(&move_entity, cx);
+                if let Some(f) = &move_drag {
+                    f(delta, window, cx);
+                }
+            })
+        };
+        let up_handler: crate::common::ClickHandler = {
+            let up_state = state.clone();
+            let up_entity = entity.clone();
+            Rc::new(move |window, cx| {
+                let delta = {
+                    let mut s = up_state.borrow_mut();
+                    if !s.dragging {
+                        return;
+                    }
+                    s.dragging = false;
+                    let dy = s.dy;
+                    s.dy = 0.0;
+                    dy
+                };
+                notify(&up_entity, cx);
+                if let Some(f) = &on_drop {
+                    f(delta, window, cx);
+                }
+            })
+        };
+        let overlay_move = move_handler.clone();
+        let overlay_up = up_handler.clone();
         base_font(scheme)
-            .id(self.id)
+            .id(self.id.clone())
             .relative()
+            .when(dragging, |d| d.top(px(dy)))
             .h(px(metrics::REBAR_BAND_HEIGHT))
             .bg(scheme.control)
             .flex()
@@ -2376,12 +2474,28 @@ impl RenderOnce for RebarBand {
                 // Gripper: raised vertical bar with a dotted column,
                 // inset from the band edges like IE4's rebar.
                 div()
+                    .id((self.id.clone(), "grip"))
                     .relative()
                     .w(px(metrics::REBAR_GRIP_WIDTH))
                     .h(px(metrics::REBAR_BAND_HEIGHT - 6.0))
                     .ml(px(2.0))
                     .mr(px(2.0))
                     .flex_none()
+                    .cursor_row_resize()
+                    .on_mouse_down(MouseButton::Left, move |event, _, cx| {
+                        {
+                            let mut s = down_state.borrow_mut();
+                            s.dragging = true;
+                            s.start_y = f32::from(event.position.y);
+                            s.dy = 0.0;
+                        }
+                        notify(&down_entity, cx);
+                        cx.stop_propagation();
+                    })
+                    .on_mouse_move(move |event, window, cx| move_handler(event, window, cx))
+                    .on_mouse_up(MouseButton::Left, move |_, window, cx| {
+                        up_handler(window, cx)
+                    })
                     .child(
                         canvas(
                             |_, _, _| {},
@@ -2445,6 +2559,14 @@ impl RenderOnce for RebarBand {
                 .w_full()
                 .h(px(2.0)),
             )
+            .when(dragging, |d| {
+                d.child(drag_overlay(
+                    (self.id.clone(), "capture").into(),
+                    window,
+                    overlay_move,
+                    overlay_up,
+                ))
+            })
     }
 }
 
