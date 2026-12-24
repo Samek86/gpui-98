@@ -94,59 +94,11 @@ fn data_label(text: &str, scheme: Scheme, color: Rgb, disabled: bool) -> Label {
         .disabled(disabled)
 }
 
-/// Pixel triangle in an arbitrary color (controls::triangle is fixed
-/// to control_text; headers / calendar need white, disabled needs gray).
+/// Pixel triangle in an arbitrary color (headers / calendar need
+/// white, disabled needs gray). Delegates to the shared triangle so
+/// the snap-to-integer and filled left/right shapes apply everywhere.
 fn tri(kind: Triangle, color: Rgb) -> AnyElement {
-    canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            let cx = bounds.origin.x + bounds.size.width / 2.0;
-            let cy = bounds.origin.y + bounds.size.height / 2.0;
-            let rows: &[(f32, f32, f32)] = match kind {
-                Triangle::Down => &[
-                    (-3.0, -2.0, 7.0),
-                    (-2.0, -1.0, 5.0),
-                    (-1.0, 0.0, 3.0),
-                    (0.0, 1.0, 1.0),
-                ],
-                Triangle::Up => &[
-                    (0.0, -2.0, 1.0),
-                    (-1.0, -1.0, 3.0),
-                    (-2.0, 0.0, 5.0),
-                    (-3.0, 1.0, 7.0),
-                ],
-                Triangle::Right => &[
-                    (-2.0, -3.0, 1.0),
-                    (-1.0, -2.0, 1.0),
-                    (0.0, -1.0, 1.0),
-                    (1.0, 0.0, 1.0),
-                    (0.0, 1.0, 1.0),
-                    (-1.0, 2.0, 1.0),
-                    (-2.0, 3.0, 1.0),
-                ],
-                Triangle::Left => &[
-                    (1.0, -3.0, 1.0),
-                    (0.0, -2.0, 1.0),
-                    (-1.0, -1.0, 1.0),
-                    (-2.0, 0.0, 1.0),
-                    (-1.0, 1.0, 1.0),
-                    (0.0, 2.0, 1.0),
-                    (1.0, 3.0, 1.0),
-                ],
-            };
-            for (dx, dy, w) in rows {
-                window.paint_quad(fill(
-                    Bounds::new(point(cx + px(*dx), cy + px(*dy)), size(px(*w), px(1.0))),
-                    color,
-                ));
-            }
-        },
-    )
-    .absolute()
-    .top_0()
-    .left_0()
-    .size_full()
-    .into_any_element()
+    crate::controls::triangle_colored(kind, color)
 }
 
 /// Small AltRaised arrow button face (spin / pager / dropdown buttons).
@@ -423,6 +375,9 @@ fn tree_lines(scheme: Scheme, v_top: bool, v_bottom: bool, horizontal: bool) -> 
                 }
             }
             if horizontal {
+                // Intersection dot: without it the corner where the
+                // stub meets the vertical was empty for leaf rows.
+                dot(7.0, 8.0);
                 let mut x = 9.0;
                 while x <= 17.0 {
                     dot(x, 8.0);
@@ -2362,9 +2317,9 @@ fn track_paint(scheme: Scheme, value: f32, ticks: usize, disabled: bool) -> AnyE
                     quad(tx + sx + sw - 2.0, y, 1.0, 1.0, sh);
                 }
             }
-            // Top edge.
-            quad(tx, ty, 11.0, 1.0, hl);
-            quad(tx + 1.0, ty + 1.0, 9.0, 1.0, hl2);
+            // Top edge (shadow owns the top-right corner).
+            quad(tx, ty, 10.0, 1.0, hl);
+            quad(tx + 1.0, ty + 1.0, 8.0, 1.0, hl2);
         },
     )
     .absolute()
@@ -2967,10 +2922,15 @@ impl RenderOnce for RebarBand {
                                         color,
                                     ));
                                 };
-                                quad(1.0, 0.0, 1.0, h, scheme.control_light_light);
-                                quad(2.0, 1.0, 1.0, h - 1.0, scheme.control_light);
-                                quad(4.0, 0.0, 1.0, h - 1.0, scheme.control_dark);
+                                // Raised bar x1..6 with mitered ends:
+                                // light owns top-left, dark owns
+                                // top-right and bottom-left.
+                                quad(1.0, 0.0, 4.0, 1.0, scheme.control_light_light);
+                                quad(1.0, 1.0, 1.0, h - 2.0, scheme.control_light_light);
+                                quad(2.0, 1.0, 1.0, h - 2.0, scheme.control_light);
+                                quad(4.0, 1.0, 1.0, h - 2.0, scheme.control_dark);
                                 quad(5.0, 0.0, 1.0, h, scheme.control_dark_dark);
+                                quad(1.0, h - 1.0, 5.0, 1.0, scheme.control_dark_dark);
                                 // Grip dots down the middle.
                                 let mut y = 2.0;
                                 while y < h - 2.0 {
@@ -3281,8 +3241,8 @@ fn animation_paint(scheme: Scheme, frame: usize, disabled: bool) -> AnyElement {
         move |bounds, _, window, _| {
             let w = f32::from(bounds.size.width);
             let h = f32::from(bounds.size.height);
-            let ox = bounds.origin.x + px(((w - 176.0) / 2.0).max(0.0));
-            let oy = bounds.origin.y + px(((h - 48.0) / 2.0).max(0.0));
+            let ox = bounds.origin.x + px((((w - 176.0) / 2.0).max(0.0)).floor());
+            let oy = bounds.origin.y + px((((h - 48.0) / 2.0).max(0.0)).floor());
             let mut quad = |x: f32, y: f32, qw: f32, qh: f32, color: Rgb| {
                 if qw > 0.0 && qh > 0.0 {
                     window.paint_quad(fill(
@@ -3337,8 +3297,10 @@ fn animation_paint(scheme: Scheme, frame: usize, disabled: bool) -> AnyElement {
             for sheet in 0..3 {
                 let phase = (frame + sheet * 3) % ANIMATION_FRAMES;
                 let t = phase as f32 / (ANIMATION_FRAMES - 1) as f32;
-                let x = 34.0 + t * 96.0;
-                let y = 26.0 - (t * std::f32::consts::PI).sin() * 18.0;
+                // Snap to whole pixels: fractional sheet positions
+                // antialiased the paper edges every frame.
+                let x = (34.0 + t * 96.0).round();
+                let y = (26.0 - (t * std::f32::consts::PI).sin() * 18.0).round();
                 quad(x, y, 16.0, 20.0, outline);
                 quad(x + 1.0, y + 1.0, 14.0, 18.0, paper);
                 for line in 0..4 {
@@ -3666,13 +3628,15 @@ fn month_cal_element(
                                             red,
                                         ));
                                     };
+                                    // Continuous ellipse outline (the
+                                    // old one had gaps down both sides).
                                     quad(7.0, 1.0, 10.0);
                                     quad(5.0, 2.0, 2.0);
                                     quad(17.0, 2.0, 2.0);
-                                    quad(4.0, 4.0, 1.0);
-                                    quad(19.0, 4.0, 1.0);
-                                    quad(4.0, 11.0, 1.0);
-                                    quad(19.0, 11.0, 1.0);
+                                    for y in 3..13 {
+                                        quad(4.0, y as f32, 1.0);
+                                        quad(19.0, y as f32, 1.0);
+                                    }
                                     quad(5.0, 13.0, 2.0);
                                     quad(17.0, 13.0, 2.0);
                                     quad(7.0, 14.0, 10.0);

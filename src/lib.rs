@@ -36,6 +36,7 @@ pub mod controls;
 pub mod core_extra;
 pub mod dialogs;
 pub mod extended;
+pub mod glyph;
 pub mod icon;
 pub mod label;
 pub mod menu;
@@ -76,6 +77,7 @@ pub use extended::{
 };
 #[cfg(feature = "dock")]
 pub use extended::{DockPane, DockPanel};
+pub use glyph::CaptionGlyph;
 pub use icon::{IconKind, PictureBox, icon};
 pub use label::Label;
 pub use menu::{ContextMenu, Menu, MenuBar, MenuItem, MenuPopup};

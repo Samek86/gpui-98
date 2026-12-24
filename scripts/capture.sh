@@ -18,6 +18,6 @@ DISPLAY=:99 xdotool search --name gallery windowactivate mousemove 400 95 click 
 sleep 1
 DISPLAY=:99 xdotool mousemove 5 5
 DISPLAY=:99 ffmpeg -y -loglevel error -f x11grab -video_size 900x720 \
-  -i :99 -vf crop=760:470:82:60 -frames:v 1 "$OUT"
+  -i :99 -vf crop=760:470:80:60 -frames:v 1 "$OUT"
 kill $APP 2>/dev/null || true
 echo "saved $OUT (page $PAGE)"

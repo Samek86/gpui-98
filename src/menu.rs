@@ -386,11 +386,15 @@ fn menu_content(
                     })
                     .child(
                         div()
+                            .relative()
                             .w(px(metrics::MENU_CHECK_WIDTH))
-                            .flex()
-                            .justify_center()
+                            .h_full()
+                            .flex_none()
                             .when(item.checked, |d| {
-                                d.child(Label::new("✓", scheme).color(if is_highlighted {
+                                // Pixel check, not a font glyph: the
+                                // text check rendered at whatever
+                                // weight/baseline the fallback font had.
+                                d.child(crate::glyph::check_glyph(if is_highlighted {
                                     scheme.highlight_text
                                 } else {
                                     scheme.menu_text

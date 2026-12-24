@@ -18,8 +18,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use gpui_98::kit::base::input::{InputEvent, InputState};
 use gpui_98::kit::{
     App, Bounds, Context, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement,
-    Render, StatefulInteractiveElement as _, Styled, Subscription, WeakEntity, Window, canvas, div,
-    fill, point, prelude::FluentBuilder as _, px, size,
+    Render, StatefulInteractiveElement as _, Styled, Subscription, WeakEntity, Window, div, point,
+    prelude::FluentBuilder as _, px, size,
 };
 use gpui_98::prelude::*;
 use gpui_98::{IconKind, Label, Scheme, metrics};
@@ -1059,7 +1059,7 @@ fn menu_emblem(scheme: Scheme) -> gpui_98::kit::AnyElement {
         .flex()
         .items_center()
         .justify_center()
-        .child(gpui_98::icon(IconKind::Explorer, 20.0, scheme, false))
+        .child(gpui_98::icon(IconKind::Explorer, 16.0, scheme, false))
         .child(gpui_98::bevel_overlay(gpui_98::BevelStyle::Sunken, scheme))
         .into_any_element()
 }
@@ -1351,37 +1351,10 @@ impl Render for Explorer {
                                                             cx.notify();
                                                         });
                                                 })
-                                                .child(
-                                                    canvas(
-                                                        |_, _, _| {},
-                                                        move |bounds, _, window, _| {
-                                                            let ox = bounds.origin.x;
-                                                            let oy = bounds.origin.y;
-                                                            for i in 0..6 {
-                                                                let f = i as f32;
-                                                                for (x, y) in [
-                                                                    (5.0 + f, 4.0 + f),
-                                                                    (10.0 - f, 4.0 + f),
-                                                                ] {
-                                                                    window.paint_quad(fill(
-                                                                        Bounds::new(
-                                                                            point(
-                                                                                ox + px(x),
-                                                                                oy + px(y),
-                                                                            ),
-                                                                            size(px(2.0), px(1.0)),
-                                                                        ),
-                                                                        scheme.control_text,
-                                                                    ));
-                                                                }
-                                                            }
-                                                        },
-                                                    )
-                                                    .absolute()
-                                                    .top_0()
-                                                    .left_0()
-                                                    .size_full(),
-                                                ),
+                                                .child(gpui_98::glyph::caption_glyph(
+                                                    gpui_98::CaptionGlyph::Close,
+                                                    scheme,
+                                                )),
                                         ),
                                 )
                                 .child(

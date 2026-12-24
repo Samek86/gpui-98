@@ -24,6 +24,7 @@ use crate::common::{ClickHandler, base_font, focus_handle, scroll_start};
 use crate::controls::{
     Button, CheckBox, ComboBox, GroupBox, ListBox, RadioButton, TextBox, Triangle, triangle,
 };
+use crate::glyph::{CaptionGlyph, caption_glyph};
 use crate::icon::{IconKind, icon};
 use crate::label::Label;
 use crate::metrics;
@@ -77,39 +78,6 @@ fn is_enter(event: &gpui_kit::KeyDownEvent) -> bool {
     event.keystroke.key == "enter" && !event.keystroke.modifiers.alt
 }
 
-/// The caption close glyph: a 2px-stroke X, own pixel coordinates.
-fn close_glyph(scheme: Scheme) -> AnyElement {
-    canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            let x = bounds.origin.x;
-            let y = bounds.origin.y;
-            for i in 0..6 {
-                let f = i as f32;
-                window.paint_quad(fill(
-                    Bounds::new(
-                        point(x + px(5.0 + f), y + px(4.0 + f)),
-                        size(px(2.0), px(1.0)),
-                    ),
-                    scheme.control_text,
-                ));
-                window.paint_quad(fill(
-                    Bounds::new(
-                        point(x + px(10.0 - f), y + px(4.0 + f)),
-                        size(px(2.0), px(1.0)),
-                    ),
-                    scheme.control_text,
-                ));
-            }
-        },
-    )
-    .absolute()
-    .top_0()
-    .left_0()
-    .size_full()
-    .into_any_element()
-}
-
 fn caption_close_button(
     id: ElementId,
     scheme: Scheme,
@@ -127,7 +95,7 @@ fn caption_close_button(
                 f(window, cx);
             }
         })
-        .child(close_glyph(scheme))
+        .child(caption_glyph(CaptionGlyph::Close, scheme))
         .child(bevel_overlay(BevelStyle::AltRaised, scheme))
         .into_any_element()
 }
@@ -423,7 +391,6 @@ impl RenderOnce for DialogFrame {
                     .items_center()
                     .pl(px(6.0))
                     .pr(px(2.0))
-                    .gap(px(4.0))
                     .child(
                         div().flex_1().overflow_hidden().child(
                             Label::new(self.title, scheme)
@@ -627,8 +594,8 @@ fn about_icon(scheme: Scheme) -> AnyElement {
             };
             // Window body + frame.
             quad(2.0, 6.0, 44.0, 36.0, scheme.control);
-            quad(2.0, 6.0, 44.0, 1.0, scheme.control_light_light);
-            quad(2.0, 6.0, 1.0, 36.0, scheme.control_light_light);
+            quad(2.0, 6.0, 43.0, 1.0, scheme.control_light_light);
+            quad(2.0, 7.0, 1.0, 34.0, scheme.control_light_light);
             quad(45.0, 6.0, 1.0, 36.0, scheme.control_dark_dark);
             quad(2.0, 41.0, 44.0, 1.0, scheme.control_dark_dark);
             // Caption gradient in three bands.
@@ -2656,9 +2623,10 @@ impl RenderOnce for PageSetupDialog {
             (paper_w, paper_h)
         };
         let scale = (120.0 / page_mm_w).min(132.0 / page_mm_h);
-        let page_w = page_mm_w * scale;
-        let page_h = page_mm_h * scale;
-        let inset = |mm: f32, limit: f32| (mm * scale).clamp(2.0, limit / 2.0 - 4.0);
+        // Whole pixels: fractional page size antialiased its border.
+        let page_w = (page_mm_w * scale).round();
+        let page_h = (page_mm_h * scale).round();
+        let inset = |mm: f32, limit: f32| (mm * scale).round().clamp(2.0, limit / 2.0 - 4.0);
         let preview = div()
             .relative()
             .h(px(148.0))
@@ -2957,7 +2925,7 @@ fn tree_lines(row: &TreeRow, scheme: Scheme) -> AnyElement {
                 // Vertical from the parent level down to this row's
                 // middle, stopping there when this is the last sibling.
                 let parent_x = center(depth - 1);
-                let mid = h / 2.0;
+                let mid = (h / 2.0).floor();
                 let end = if is_last { mid } else { h };
                 let mut y = 0.0;
                 while y < end {

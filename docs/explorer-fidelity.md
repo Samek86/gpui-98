@@ -99,3 +99,48 @@ Fonts are out of scope (grayscale similar-font stack, see `docs/font.md`).
   changes (text toolbar, status panels unchanged).
 - `cargo test` 37 passed, `cargo clippy --lib --examples` clean,
   `cargo fmt` applied.
+
+## Second detail pass (2026-12-24, user critique)
+
+User: caption-button spacing around maximize looked wrong, every
+button's inner icon was rough/unclean, the bottom-right size grip
+pointed the wrong way, and more besides. Re-measured against real
+Win98 screenshots (shapes/dimensions only; all artwork remains our
+own pixel art) and enlarged captures of our own build.
+
+| # | Item | Real Win98 | Before | After |
+|---|---|---|---|---|
+| 1 | Caption buttons | 16x14, min/max adjacent (0 gap), 2px gap before close, 2px top/right inset in 18px caption | main window already 16x14/0/2/2, but MDI child caption had a 1px flex gap: min-max 1px, max-close 3px | MDI gap removed: 0 / 2 everywhere (main, MDI, dialog, dock pane right margin 4 -> 2); buttons `flex_none` so they cannot shrink |
+| 2 | Close glyph | symmetric heavy cross, centered | 7x6 diagonal steps at x5..12, merged into a 3px center blob, off-center | 8x7 row bitmap at (4,4), 2px arms, notched ends, symmetric both axes (`src/glyph.rs`, shared by main/MDI/dialog/folders-close) |
+| 3 | Min/max/restore glyphs | bar 6x2 low-left; square 9x9 thick top; restore pair spans 10x10 centered | same geometry but duplicated in 3 files with drift | one shared implementation, geometry kept (measured correct) |
+| 4 | Size grip | 13x13 corner, 3 diagonal ridges NE-SW at 4px pitch, 2px shadow + 1px highlight, triangle fills the corner | 2px dots in a mirrored triangle (apex top-left), white/dark order eating the corner | diagonal ridges dx+dy = 1,2/5,6/9,10 shadow, 3/7/11 highlight, face triangle erases the panel corner |
+| 5 | Toolbar icons 24px | native 24px bitmaps | 16px grid scaled 1.5x: every 1px detail snapped to alternating 1/2px steps | native 24px artwork for Back/Forward/Go/Up/Cut/Copy/Paste/Undo/Delete/Properties/Views/Folder/Document/Settings/Search/Help/Play/Stop/Computer |
+| 6 | Up arrow | green arrow pointing up on the folder | head widened upward: a funnel pointing down | tip at top, head widening down, shaft below (16 and 24) |
+| 7 | Back/Forward, Cut, Undo, Paste, Delete, Properties, Views (16px) | clean chunky shapes | fractional slopes (1.6x steps) snapped irregularly; scissors handles filled discs; paste read as a trash can; delete X ragged | explicit integer row spans / row bitmaps for each |
+| 8 | Round icons (Help/Error/Info/Clock/CD/globe/search/settings...) | pixel circles | sqrt scan from a half-integer center (7.5,7.5): uneven row heights, pointy top/bottom; text glyphs in MessageBox | explicit disc row-width tables per diameter; MessageBox uses the 32px pixel icons, no text glyph |
+| 9 | Scrollbar / combo / header / toolbar-dropdown arrows | filled 7x4 (or 4x7) triangles on whole pixels | left/right were 1px chevron strokes; center at half pixels in odd-sized slots (combo 16x21, header 11x17, dropdown 9x9) antialiased into smears | filled triangles, center snapped to whole pixels, one shared implementation |
+| 10 | Bevel corners | shadow edges own top-right and bottom-left corner pixels | light edges ran full length: white notch at TR/BL of every raised button, worst where caption buttons touch | mitered corners in `paint_layer` (all bevel styles) |
+| 11 | Radio button | 12px sunken ring, dark TL / white BR, 4px dot | `rounded_full` div: AA gray blur, single border color, AA dot | explicit 12x12 pixel ring map, dot with cut corners |
+| 12 | Check mark / menu check | pixel check | checkbox check blunt/asymmetric; menu check was a font "✓" at fallback weight/baseline | shared 9x7 pixel check (checkbox at (2,3), menu column centered) |
+| 13 | Dock collapse +/-, DataGrid sort arrow | pixel glyphs | text "+"/"–" and "▲"/"▼" font glyphs | pixel plus/minus (7px bars), pixel triangle in an 11px slot; DataGrid header bevel AltRaised like HeaderControl |
+| 14 | Focus rectangle | GDI checker phase (x+y even) | phase restarted per edge: doubled/dropped corner dots depending on size parity | checker-phase perimeter |
+| 15 | Tree connector lines | dotted lines meet at the stub corner | intersection pixel empty on leaf rows | corner dot added |
+| 16 | Rebar gripper ends | mitered raised bar | light/dark columns ran into the ends unevenly | mitered top/bottom rows |
+| 17 | Splitter grip dots | embossed dots on whole pixels | half-pixel center in odd heights; white ate the dark dot's SE pixel | snapped center, white offset behind dark |
+| 18 | Scrollbar thumb | AltRaised like the arrow buttons | Raised (different inner edge colors) | AltRaised |
+| 19 | PictureBox / menu emblem icon size | whole-pixel grid multiples | 56px icon in a 64px box (3.5x), emblem icon 20px (1.25x): uneven details | snapped to multiples of 16; emblem 16px |
+| 20 | TrackBar thumb top, calendar today ellipse, animation sheets, shape line, start flag | whole pixels, continuous outlines | white TR corner on thumb; ellipse sides had gaps; fractional sheet/line positions; flag wave shift clamped to zero; About icon frame corners; page-setup preview fractional border; folder-tree dotted midline at half pixels; carousel slide bands/sun/hills fractional | mitered corners; continuous ellipse; positions rounded; integer 1px flag wave |
+
+Verification (2026-12-24): enlarged crops committed as
+`captures/detail-caption-4x.png`, `captures/detail-size-grip-4x.png`,
+`captures/detail-toolbar-2x.png`, `captures/detail-list-icons-2x.png`
+(cropped from the refreshed `captures/explorer-details.png`, demo data
+only). Pixel-measured on the new capture: caption button faces at
+x727-742 / 743-758 / 761-776 (16px wide, 0px min-max gap, 2px before
+close); size-grip shadow pixels form three NE-SW diagonals in the
+13x13 bottom-right corner. Gallery and batch captures refreshed
+(`gallery.png`, `batch-a-core.png`, `batch-b-comctl.png`,
+`batch-c-extended.png`, `batch-e-shell.png`, `explorer-icons.png`).
+`cargo test` 38+1 passed, `cargo clippy --all-targets -- -D warnings`
+clean, `cargo fmt --all` applied. Not verified: real Windows run and
+IME composition (Linux Xvfb captures only).

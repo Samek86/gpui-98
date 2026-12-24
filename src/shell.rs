@@ -20,6 +20,7 @@ use crate::access_key;
 use crate::bevel::{BevelStyle, bevel_overlay, focus_rect_overlay};
 use crate::common::StringHandler;
 use crate::common::{ClickHandler, SelectHandler, base_font, focus_handle};
+use crate::glyph::{CaptionGlyph, caption_glyph};
 use crate::icon::{IconKind, icon};
 use crate::label::Label;
 use crate::metrics;
@@ -167,54 +168,9 @@ impl ParentElement for MdiChild {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum MdiGlyph {
-    Minimize,
-    Maximize,
-    Close,
-}
-
-fn mdi_glyph(kind: MdiGlyph, scheme: Scheme) -> AnyElement {
-    canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            let x = bounds.origin.x;
-            let y = bounds.origin.y;
-            let c = scheme.control_text;
-            let mut quad = |dx: f32, dy: f32, w: f32, h: f32| {
-                window.paint_quad(fill(
-                    Bounds::new(point(x + px(dx), y + px(dy)), size(px(w), px(h))),
-                    c,
-                ));
-            };
-            match kind {
-                MdiGlyph::Minimize => quad(4.0, 9.0, 6.0, 2.0),
-                MdiGlyph::Maximize => {
-                    quad(3.0, 2.0, 9.0, 2.0);
-                    quad(3.0, 4.0, 1.0, 6.0);
-                    quad(11.0, 4.0, 1.0, 6.0);
-                    quad(3.0, 10.0, 9.0, 1.0);
-                }
-                MdiGlyph::Close => {
-                    for i in 0..6 {
-                        let f = i as f32;
-                        quad(5.0 + f, 4.0 + f, 2.0, 1.0);
-                        quad(10.0 - f, 4.0 + f, 2.0, 1.0);
-                    }
-                }
-            }
-        },
-    )
-    .absolute()
-    .top_0()
-    .left_0()
-    .size_full()
-    .into_any_element()
-}
-
 fn mdi_caption_button(
     id: ElementId,
-    kind: MdiGlyph,
+    kind: CaptionGlyph,
     scheme: Scheme,
     handler: Option<ClickHandler>,
 ) -> AnyElement {
@@ -232,7 +188,7 @@ fn mdi_caption_button(
             }
             cx.stop_propagation();
         })
-        .child(mdi_glyph(kind, scheme))
+        .child(caption_glyph(kind, scheme))
         .child(bevel_overlay(BevelStyle::AltRaised, scheme))
         .into_any_element()
 }
@@ -348,7 +304,6 @@ impl RenderOnce for MdiChild {
                     .items_center()
                     .pl(px(4.0))
                     .pr(px(2.0))
-                    .gap(px(1.0))
                     .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                         caption_activate(window, cx);
                         let position = event.position;
@@ -365,20 +320,20 @@ impl RenderOnce for MdiChild {
                     )
                     .child(mdi_caption_button(
                         (self.id.clone(), "min").into(),
-                        MdiGlyph::Minimize,
+                        CaptionGlyph::Minimize,
                         scheme,
                         self.on_minimize,
                     ))
                     .child(mdi_caption_button(
                         (self.id.clone(), "max").into(),
-                        MdiGlyph::Maximize,
+                        CaptionGlyph::Maximize,
                         scheme,
                         self.on_maximize,
                     ))
                     .child(div().ml(px(metrics::CAPTION_BUTTON_GROUP_GAP)).child(
                         mdi_caption_button(
                             (self.id.clone(), "close").into(),
-                            MdiGlyph::Close,
+                            CaptionGlyph::Close,
                             scheme,
                             self.on_close,
                         ),
@@ -709,7 +664,7 @@ impl TaskItem {
 
 /// Own waving-flag pixel art for the start button: a pole with four
 /// skewed panes. Not the Microsoft logo.
-fn flag_art() -> AnyElement {
+fn flag_art(scheme: Scheme) -> AnyElement {
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
@@ -724,18 +679,19 @@ fn flag_art() -> AnyElement {
             // Pole.
             quad(1.0, 1.0, 2.0, 15.0, Rgb(0x404040));
             quad(0.0, 0.0, 4.0, 2.0, Rgb(0xd8a820));
-            // Four panes, each row shifted to suggest a wave.
-            let panes = [
-                (Rgb(0xc00000), Rgb(0x008000)),
-                (Rgb(0x000080), Rgb(0xd8a820)),
-            ];
-            for (row, (left, right)) in panes.iter().enumerate() {
-                for i in 0..5 {
-                    let shift = (i as f32 - 2.0).abs() * -0.5;
-                    let dy = 2.0 + row as f32 * 6.0 + i as f32;
-                    quad(3.0 + shift.max(0.0), dy, 6.0, 1.0, *left);
-                    quad(10.0 + shift.max(0.0), dy - 1.0, 6.0, 1.0, *right);
-                }
+            // Four panes with a 1px wave step between the left and
+            // right halves (integer rows; the old half-pixel shift
+            // was clamped to zero and never waved).
+            // Top row: red | green, bottom row: navy | gold.
+            for (dy, left, right) in [
+                (2.0, Rgb(0xc00000), Rgb(0x008000)),
+                (8.0, Rgb(0x000080), Rgb(0xd8a820)),
+            ] {
+                quad(3.0, dy, 6.0, 5.0, left);
+                quad(10.0, dy - 1.0, 6.0, 5.0, right);
+                // Wave notch: top-left corner of the left pane and
+                // bottom-right of the right pane step in by 1px.
+                quad(3.0, dy, 1.0, 1.0, scheme.control);
             }
         },
     )
@@ -896,7 +852,7 @@ impl RenderOnce for Taskbar {
                     .flex_row()
                     .items_center()
                     .gap(px(4.0))
-                    .child(flag_art())
+                    .child(flag_art(scheme))
                     .child(Label::new("スタート", scheme).bold(true)),
             )
             .child(bevel_overlay(

@@ -1278,21 +1278,23 @@ impl RenderOnce for GridSplitter {
         let grip = canvas(
             |_, _, _| {},
             move |bounds, _, window, _| {
-                let cx0 = bounds.origin.x + bounds.size.width / 2.0;
-                let cy0 = bounds.origin.y + bounds.size.height / 2.0;
+                let cx0 = bounds.origin.x + px((f32::from(bounds.size.width) / 2.0).floor());
+                let cy0 = bounds.origin.y + px((f32::from(bounds.size.height) / 2.0).floor());
                 for step in [-8.0_f32, 0.0, 8.0] {
                     let (x, y) = if vertical {
                         (cx0 - px(1.0), cy0 + px(step - 1.0))
                     } else {
                         (cx0 + px(step - 1.0), cy0 - px(1.0))
                     };
+                    // Emboss: white copy offset (+1,+1) behind the
+                    // dark dot (the old order ate the dot's SE pixel).
+                    window.paint_quad(fill(
+                        Bounds::new(point(x + px(1.0), y + px(1.0)), size(px(2.0), px(2.0))),
+                        scheme.control_light_light,
+                    ));
                     window.paint_quad(fill(
                         Bounds::new(point(x, y), size(px(2.0), px(2.0))),
                         scheme.control_dark,
-                    ));
-                    window.paint_quad(fill(
-                        Bounds::new(point(x + px(1.0), y + px(1.0)), size(px(1.0), px(1.0))),
-                        scheme.control_light_light,
                     ));
                 }
             },
@@ -1594,8 +1596,8 @@ fn slide_art(index: usize) -> AnyElement {
             let bands = 12.0;
             for i in 0..bands as usize {
                 let t = i as f32 / (bands - 1.0);
-                let by = horizon * i as f32 / bands;
-                let bh = (horizon * (i as f32 + 1.0) / bands - by).ceil();
+                let by = (horizon * i as f32 / bands).round();
+                let bh = (horizon * (i as f32 + 1.0) / bands).round() - by;
                 window.paint_quad(fill(
                     Bounds::new(point(x, y + px(by)), size(px(w), px(bh))),
                     lerp(top, bottom, t),
@@ -1615,8 +1617,8 @@ fn slide_art(index: usize) -> AnyElement {
             }
             // Square sun with a 1px darker rim.
             let sun = (h * 0.22).round().max(8.0);
-            let sun_x = w * 0.68;
-            let sun_y = h * 0.14;
+            let sun_x = (w * 0.68).round();
+            let sun_y = (h * 0.14).round();
             window.paint_quad(fill(
                 Bounds::new(point(x + px(sun_x), y + px(sun_y)), size(px(sun), px(sun))),
                 Rgb(0xfff200),
@@ -1632,13 +1634,14 @@ fn slide_art(index: usize) -> AnyElement {
             let steps = 16usize;
             for i in 0..steps {
                 let t = i as f32 / steps as f32;
-                let hill_y = horizon
+                let hill_y = (horizon
                     - (1.0 - (t * std::f32::consts::PI).sin()) * h * 0.10
-                    - ((i * 7 + index * 3) % 5) as f32;
+                    - ((i * 7 + index * 3) % 5) as f32)
+                    .round();
                 let col_w = (w / steps as f32).ceil();
                 window.paint_quad(fill(
                     Bounds::new(
-                        point(x + px(t * w), y + px(hill_y)),
+                        point(x + px((t * w).round()), y + px(hill_y)),
                         size(px(col_w), px(h - hill_y)),
                     ),
                     Rgb(ground),
@@ -2089,10 +2092,14 @@ impl RenderOnce for DataGrid {
             .map(|(col, (title, width))| {
                 let click_state = state.clone();
                 let handler = on_sort.clone();
-                let arrow = if sort_col == Some(col) {
-                    if sort_asc { " ▲" } else { " ▼" }
+                let sort_arrow = if sort_col == Some(col) {
+                    Some(if sort_asc {
+                        Triangle::Up
+                    } else {
+                        Triangle::Down
+                    })
                 } else {
-                    ""
+                    None
                 };
                 div()
                     .id((self.id.clone(), format!("head-{col}")))
@@ -2121,8 +2128,20 @@ impl RenderOnce for DataGrid {
                             }
                         })
                     })
-                    .child(Label::new(format!("{title}{arrow}"), scheme).disabled(disabled))
-                    .child(bevel_overlay(BevelStyle::Raised, scheme))
+                    .child(Label::new(title.clone(), scheme).disabled(disabled))
+                    .when_some(sort_arrow, |d, kind| {
+                        d.child(div().relative().w(px(11.0)).h_full().flex_none().child(
+                            crate::controls::triangle_colored(
+                                kind,
+                                if disabled {
+                                    scheme.gray_text
+                                } else {
+                                    scheme.control_text
+                                },
+                            ),
+                        ))
+                    })
+                    .child(bevel_overlay(BevelStyle::AltRaised, scheme))
                     .into_any_element()
             })
             .collect();
@@ -2732,8 +2751,8 @@ impl RenderOnce for ColorPicker {
                                     f(next, window, cx);
                                 }
                             })
-                            .child(Label::new(label, scheme))
-                            .child(bevel_overlay(BevelStyle::Raised, scheme))
+                            .child(crate::glyph::plus_minus_glyph(label == "+", scheme))
+                            .child(bevel_overlay(BevelStyle::AltRaised, scheme))
                     };
                     div()
                         .flex()
@@ -3104,7 +3123,8 @@ impl RenderOnce for DockPane {
             .child(
                 div()
                     .h(px(metrics::CAPTION_HEIGHT))
-                    .px(px(4.0))
+                    .pl(px(4.0))
+                    .pr(px(2.0))
                     .flex()
                     .flex_row()
                     .items_center()
@@ -3139,7 +3159,7 @@ impl RenderOnce for DockPane {
                                     f(next, window, cx);
                                 }
                             })
-                            .child(Label::new(if collapsed { "+" } else { "–" }, scheme))
+                            .child(crate::glyph::plus_minus_glyph(collapsed, scheme))
                             .child(bevel_overlay(BevelStyle::AltRaised, scheme)),
                     ),
             )
@@ -3708,8 +3728,8 @@ fn paint_shape(
             window.paint_quad(fill(
                 Bounds::new(
                     point(
-                        bounds.origin.x + px(t * (w - brush).max(0.0)),
-                        bounds.origin.y + px(t * (h - brush).max(0.0)),
+                        bounds.origin.x + px((t * (w - brush).max(0.0)).round()),
+                        bounds.origin.y + px((t * (h - brush).max(0.0)).round()),
                     ),
                     size(px(brush), px(brush)),
                 ),

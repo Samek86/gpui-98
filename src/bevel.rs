@@ -128,20 +128,26 @@ fn paint_layer(
         return;
     }
     let one = px(1.0);
-    // Top and left include the corner; bottom/right start after it, so the
-    // top-left corner takes the light color and bottom-right the dark one,
-    // exactly like the original GDI drawing.
-    window.paint_quad(fill(Bounds::new(point(x, y), size(w, one)), colors.top));
+    // Mitered corners: the bottom/right (shadow) edges own the
+    // top-right and bottom-left corner pixels, the top/left (light)
+    // edges own only the top-left corner. Letting the light edges run
+    // full length left a white notch at the top-right and bottom-left
+    // of every raised button — most visible where caption buttons
+    // touch each other.
     window.paint_quad(fill(
-        Bounds::new(point(x, y + one), size(one, h - one)),
+        Bounds::new(point(x, y), size(w - one, one)),
+        colors.top,
+    ));
+    window.paint_quad(fill(
+        Bounds::new(point(x, y + one), size(one, h - one * 2.0)),
         colors.left,
     ));
     window.paint_quad(fill(
-        Bounds::new(point(x + one, y + h - one), size(w - one, one)),
+        Bounds::new(point(x, y + h - one), size(w, one)),
         colors.bottom,
     ));
     window.paint_quad(fill(
-        Bounds::new(point(x + w - one, y + one), size(one, h - one)),
+        Bounds::new(point(x + w - one, y), size(one, h - one)),
         colors.right,
     ));
 }
@@ -187,33 +193,33 @@ pub fn focus_rect_overlay_margins(
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
-            let x0 = bounds.origin.x + px(left);
-            let y0 = bounds.origin.y + px(top);
-            let x1 = bounds.origin.x + bounds.size.width - px(right) - px(1.0);
-            let y1 = bounds.origin.y + bounds.size.height - px(bottom) - px(1.0);
-            let mut x = x0;
-            while x <= x1 {
-                window.paint_quad(fill(
-                    Bounds::new(point(x, y0), size(px(1.0), px(1.0))),
-                    color,
-                ));
-                window.paint_quad(fill(
-                    Bounds::new(point(x, y1), size(px(1.0), px(1.0))),
-                    color,
-                ));
-                x += px(2.0);
+            // Checker phase like GDI's DrawFocusRect: a perimeter pixel
+            // is inked when (x + y) is even, so the dot phase on the
+            // bottom/right edges follows the rectangle's parity instead
+            // of restarting (which doubled or dropped corner dots).
+            let x0 = (f32::from(bounds.origin.x) + left).round() as i32;
+            let y0 = (f32::from(bounds.origin.y) + top).round() as i32;
+            let x1 = (f32::from(bounds.origin.x + bounds.size.width) - right - 1.0).round() as i32;
+            let y1 =
+                (f32::from(bounds.origin.y + bounds.size.height) - bottom - 1.0).round() as i32;
+            if x1 < x0 || y1 < y0 {
+                return;
             }
-            let mut y = y0 + px(2.0);
-            while y < y1 {
-                window.paint_quad(fill(
-                    Bounds::new(point(x0, y), size(px(1.0), px(1.0))),
-                    color,
-                ));
-                window.paint_quad(fill(
-                    Bounds::new(point(x1, y), size(px(1.0), px(1.0))),
-                    color,
-                ));
-                y += px(2.0);
+            let mut dot = |x: i32, y: i32| {
+                if (x + y) % 2 == 0 {
+                    window.paint_quad(fill(
+                        Bounds::new(point(px(x as f32), px(y as f32)), size(px(1.0), px(1.0))),
+                        color,
+                    ));
+                }
+            };
+            for x in x0..=x1 {
+                dot(x, y0);
+                dot(x, y1);
+            }
+            for y in (y0 + 1)..y1 {
+                dot(x0, y);
+                dot(x1, y);
             }
         },
     )

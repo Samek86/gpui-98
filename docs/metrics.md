@@ -28,7 +28,7 @@ scaling rounds down, so 1px bevel lines are never blurred.
 | Caption height | 18 | [CA] WindowCaptionHeight, [W32] SM_CYCAPTION=18+frame |
 | Window frame (sizing border) | 3 | [98] .window padding 3px, [W32] SM_CXSIZEFRAME=3 |
 | Title text left inset | 3 | [98] title-bar padding 3px 2px 3px 3px |
-| Caption button | 16x14 | [W32] SM_CXSIZE=18 incl. spacing; button glyph area [guess] |
+| Caption button | 16x14 | measured vs real Win98 screenshots; min/max adjacent, 2px gap before close, 2px right/top inset in the 18px caption |
 | Caption button group gap | 2 | [W32] |
 | Menu bar height | 18 | [CA] MenuBarHeight |
 | Menu item padding x | 16 (check column) | [CA] MenuItem check width 16 |
@@ -137,7 +137,7 @@ toggle back (restored via ShowWindow).
 | ToolTip padding x/y, height | 4 / 2, 18 | [98] tooltip padding; height [guess] |
 | Icon small / large | 16 / 32 | [W32] SM_CXSMICON / SM_CXICON |
 | ToolBar icon small / large | 16 / 24 | [CA] ToolBarButton SmallIcon/LargeIcon |
-| StatusBar size grip | 13 | [W32] grip approx [guess] |
+| StatusBar size grip | 13x13 corner, diagonal ridges at 4px pitch (2px shadow + 1px highlight, NE-SW) | measured vs real Win98 screenshots |
 | TreeView row / indent / +/- box | 17 / 19 / 9 | measured vs real Explorer screenshots (docs/explorer-fidelity.md) |
 | ListView icon cell | 76x64 | [guess] Win98 Explorer large-icon spacing |
 | ListView small row / Header height | 17 / 17 | measured vs real Explorer screenshots |

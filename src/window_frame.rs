@@ -15,12 +15,13 @@
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Bounds, IntoElement, MouseButton, ParentElement, Point, RenderOnce, Styled,
-    Window, WindowControlArea, canvas, div, fill, linear_gradient, point, px, size,
+    AnyElement, App, IntoElement, MouseButton, ParentElement, Point, RenderOnce, Styled, Window,
+    WindowControlArea, div, linear_gradient, px,
 };
 use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
 
 use crate::bevel::{BevelStyle, bevel_overlay};
+use crate::glyph::{CaptionGlyph, caption_glyph};
 use crate::icon::IconKind;
 use crate::label::Label;
 use crate::metrics;
@@ -68,65 +69,6 @@ impl ParentElement for ClassicWindow {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum CaptionGlyph {
-    Minimize,
-    Maximize,
-    Restore,
-    Close,
-}
-
-fn caption_glyph(kind: CaptionGlyph, scheme: Scheme) -> AnyElement {
-    canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            let x = bounds.origin.x;
-            let y = bounds.origin.y;
-            let c = scheme.control_text;
-            let mut quad = |dx: f32, dy: f32, w: f32, h: f32, color| {
-                window.paint_quad(fill(
-                    Bounds::new(point(x + px(dx), y + px(dy)), size(px(w), px(h))),
-                    color,
-                ));
-            };
-            // Outlined window glyph: thick top bar, thin sides/bottom.
-            macro_rules! window_outline {
-                ($dx:expr, $dy:expr, $w:expr, $h:expr) => {{
-                    let (dx, dy, w, h) = ($dx, $dy, $w, $h);
-                    quad(dx, dy, w, 2.0, c);
-                    quad(dx, dy + 2.0, 1.0, h - 3.0, c);
-                    quad(dx + w - 1.0, dy + 2.0, 1.0, h - 3.0, c);
-                    quad(dx, dy + h - 1.0, w, 1.0, c);
-                }};
-            }
-            match kind {
-                // 16x14 button; glyphs positioned like the originals.
-                CaptionGlyph::Minimize => quad(4.0, 9.0, 6.0, 2.0, c),
-                CaptionGlyph::Maximize => window_outline!(3.0, 2.0, 9.0, 9.0),
-                CaptionGlyph::Restore => {
-                    // Back window, then front window overlapping it with
-                    // the button face filled in between.
-                    window_outline!(6.0, 2.0, 7.0, 7.0);
-                    quad(3.0, 5.0, 7.0, 7.0, scheme.control);
-                    window_outline!(3.0, 5.0, 7.0, 7.0);
-                }
-                CaptionGlyph::Close => {
-                    for i in 0..6 {
-                        let f = i as f32;
-                        quad(5.0 + f, 4.0 + f, 2.0, 1.0, c);
-                        quad(10.0 - f, 4.0 + f, 2.0, 1.0, c);
-                    }
-                }
-            }
-        },
-    )
-    .absolute()
-    .top_0()
-    .left_0()
-    .size_full()
-    .into_any_element()
-}
-
 fn caption_button(
     kind: CaptionGlyph,
     scheme: Scheme,
@@ -143,6 +85,7 @@ fn caption_button(
         .relative()
         .w(px(metrics::CAPTION_BUTTON_WIDTH))
         .h(px(metrics::CAPTION_BUTTON_HEIGHT))
+        .flex_none()
         .bg(scheme.control)
         .window_control_area(area)
         // No stop_propagation on mouse-down: on Windows that marks the

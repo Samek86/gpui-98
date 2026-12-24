@@ -42,7 +42,7 @@ Common Controls (comctl32) of the Windows 98 era, and the Win98 shell.
 | Control | Status | Notes |
 |---|---|---|
 | ToolBar (thin hover, toggle, separators) | impl | icon+text Below/Right/None, 16/24 icons, ToolSeparator, fixed width, dropdown_menu split arrow, disabled emboss |
-| StatusBar (panels, size grip) | impl | size_grip diagonal dots, panel_icon zone panel |
+| StatusBar (panels, size grip) | impl | size_grip diagonal ridges (13x13 corner), panel_icon zone panel |
 | TabControl (property sheet) | impl | multi-row via tabs_per_row, selected row next to page |
 | ProgressBar (segmented blocks) | impl | smooth style via .smooth(true) |
 | TreeView (dotted lines, +/- boxes) | impl | keyboard, icons, virtualized rows, wheel+scrollbar, show_selection_always, always_scrollbars (h-scroll), root_box(false) |

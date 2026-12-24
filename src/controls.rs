@@ -163,51 +163,8 @@ impl RenderOnce for Button {
 // ------------------------------------------------------- CheckBox / Radio
 
 fn check_mark(scheme: Scheme) -> AnyElement {
-    // Thick pixel check, drawn as 1px quads in a 13x13 box.
-    canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            let pts: &[(f32, f32)] = &[
-                (3.0, 6.0),
-                (3.0, 7.0),
-                (4.0, 7.0),
-                (4.0, 8.0),
-                (5.0, 8.0),
-                (5.0, 9.0),
-                (6.0, 8.0),
-                (6.0, 7.0),
-                (7.0, 6.0),
-                (7.0, 5.0),
-                (8.0, 4.0),
-                (8.0, 3.0),
-                (9.0, 3.0),
-                (9.0, 4.0),
-                (8.0, 5.0),
-                (8.0, 6.0),
-                (7.0, 7.0),
-                (7.0, 8.0),
-                (6.0, 9.0),
-                (6.0, 10.0),
-                (5.0, 10.0),
-                (4.0, 9.0),
-                (3.0, 8.0),
-            ];
-            for (x, y) in pts {
-                window.paint_quad(fill(
-                    Bounds::new(
-                        point(bounds.origin.x + px(*x), bounds.origin.y + px(*y)),
-                        size(px(1.0), px(1.0)),
-                    ),
-                    scheme.control_text,
-                ));
-            }
-        },
-    )
-    .absolute()
-    .top_0()
-    .left_0()
-    .size_full()
-    .into_any_element()
+    // Shared 9x7 pixel check, offset (2,3) in the 13x13 box.
+    crate::glyph::rows_glyph(crate::glyph::CHECK_ROWS, 2.0, 3.0, scheme.control_text)
 }
 
 macro_rules! toggle_control {
@@ -351,27 +308,7 @@ impl RenderOnce for RadioButton {
                         }
                     })
             })
-            .child(
-                div()
-                    .w(px(metrics::RADIO_SIZE))
-                    .h(px(metrics::RADIO_SIZE))
-                    .rounded_full()
-                    .bg(scheme.window)
-                    .border_1()
-                    .border_color(scheme.control_dark)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .when(self.selected, |d| {
-                        d.child(
-                            div()
-                                .w(px(metrics::RADIO_DOT))
-                                .h(px(metrics::RADIO_DOT))
-                                .rounded_full()
-                                .bg(scheme.control_text),
-                        )
-                    }),
-            )
+            .child(radio_circle(scheme, self.selected, disabled))
             .child(
                 div()
                     .relative()
@@ -382,6 +319,82 @@ impl RenderOnce for RadioButton {
                     }),
             )
     }
+}
+
+/// 12x12 sunken radio circle as explicit pixel rows. The old
+/// `rounded_full` div antialiased into a gray blur with a single
+/// border color; the classic control is a 2px sunken ring: dark
+/// gray + black on the top-left, light + white on the bottom-right,
+/// white interior, 4px dot with cut corners.
+/// Map: d=control_dark k=control_dark_dark l=control_light
+///      w=control_light_light .=transparent (face shows through)
+fn radio_circle(scheme: Scheme, selected: bool, disabled: bool) -> AnyElement {
+    const RING: &[&str] = &[
+        "....dddd....",
+        "..ddkkkkww..",
+        ".dk      lw.",
+        "dk        lw",
+        "dk        lw",
+        "dk        lw",
+        "dk        lw",
+        "dk        lw",
+        "dk        lw",
+        ".dk      lw.",
+        "..llwwwwww..",
+        "....wwww....",
+    ];
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let ox = bounds.origin.x;
+            let oy = bounds.origin.y;
+            let mut quad = |x: f32, y: f32, w: f32, h: f32, color: Rgb| {
+                window.paint_quad(fill(
+                    Bounds::new(point(ox + px(x), oy + px(y)), size(px(w), px(h))),
+                    color,
+                ));
+            };
+            // Interior.
+            quad(
+                2.0,
+                2.0,
+                8.0,
+                8.0,
+                if disabled {
+                    scheme.control
+                } else {
+                    scheme.window
+                },
+            );
+            for (y, row) in RING.iter().enumerate() {
+                for (x, ch) in row.chars().enumerate() {
+                    let color = match ch {
+                        'd' => scheme.control_dark,
+                        'k' => scheme.control_dark_dark,
+                        'l' => scheme.control_light,
+                        'w' => scheme.control_light_light,
+                        _ => continue,
+                    };
+                    quad(x as f32, y as f32, 1.0, 1.0, color);
+                }
+            }
+            if selected {
+                let dot = if disabled {
+                    scheme.gray_text
+                } else {
+                    scheme.control_text
+                };
+                // 4x4 dot at (4,4) with the corners cut.
+                quad(5.0, 4.0, 2.0, 1.0, dot);
+                quad(4.0, 5.0, 4.0, 2.0, dot);
+                quad(5.0, 7.0, 2.0, 1.0, dot);
+            }
+        },
+    )
+    .w(px(metrics::RADIO_SIZE))
+    .h(px(metrics::RADIO_SIZE))
+    .flex_none()
+    .into_any_element()
 }
 
 // ---------------------------------------------------------------- GroupBox
@@ -538,9 +551,14 @@ pub fn triangle_colored(kind: Triangle, color: Rgb) -> AnyElement {
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
-            let cx = bounds.origin.x + bounds.size.width / 2.0;
-            let cy = bounds.origin.y + bounds.size.height / 2.0;
-            // 7x4 pixel triangle (down/up) or 4x7 (left/right).
+            // Snap the center to whole pixels: containers are often
+            // odd-sized (combo button 16x21, header arrow slot 11x17,
+            // toolbar dropdown zone 9x9), and a half-pixel origin
+            // antialiased every arrow into a gray smear.
+            let cx = bounds.origin.x + px((f32::from(bounds.size.width) / 2.0).floor());
+            let cy = bounds.origin.y + px((f32::from(bounds.size.height) / 2.0).floor());
+            // Filled 7x4 triangle (down/up) or 4x7 (left/right).
+            // Left/right used to be a 1px chevron stroke, not a fill.
             let rows: &[(f32, f32, f32)] = match kind {
                 Triangle::Down => &[
                     (-3.0, -2.0, 7.0),
@@ -556,20 +574,20 @@ pub fn triangle_colored(kind: Triangle, color: Rgb) -> AnyElement {
                 ],
                 Triangle::Right => &[
                     (-2.0, -3.0, 1.0),
-                    (-1.0, -2.0, 1.0),
-                    (0.0, -1.0, 1.0),
-                    (1.0, 0.0, 1.0),
-                    (0.0, 1.0, 1.0),
-                    (-1.0, 2.0, 1.0),
+                    (-2.0, -2.0, 2.0),
+                    (-2.0, -1.0, 3.0),
+                    (-2.0, 0.0, 4.0),
+                    (-2.0, 1.0, 3.0),
+                    (-2.0, 2.0, 2.0),
                     (-2.0, 3.0, 1.0),
                 ],
                 Triangle::Left => &[
                     (1.0, -3.0, 1.0),
-                    (0.0, -2.0, 1.0),
-                    (-1.0, -1.0, 1.0),
-                    (-2.0, 0.0, 1.0),
-                    (-1.0, 1.0, 1.0),
-                    (0.0, 2.0, 1.0),
+                    (0.0, -2.0, 2.0),
+                    (-1.0, -1.0, 3.0),
+                    (-2.0, 0.0, 4.0),
+                    (-1.0, 1.0, 3.0),
+                    (0.0, 2.0, 2.0),
                     (1.0, 3.0, 1.0),
                 ],
             };
@@ -1522,24 +1540,52 @@ impl RenderOnce for StatusBar {
                     canvas(
                         |_, _, _| {},
                         move |bounds, _, window, _| {
-                            // Diagonal size-grip dots, bottom-right.
-                            for row in 0..3 {
-                                for col in 0..(3 - row) {
-                                    let x = bounds.origin.x + bounds.size.width
-                                        - px(4.0 + (col + row) as f32 * 4.0);
-                                    let y = bounds.origin.y + bounds.size.height
-                                        - px(4.0 + row as f32 * 4.0);
-                                    window.paint_quad(fill(
-                                        Bounds::new(point(x, y), size(px(2.0), px(2.0))),
-                                        scheme.control_light_light,
-                                    ));
-                                    window.paint_quad(fill(
-                                        Bounds::new(
-                                            point(x - px(1.0), y - px(1.0)),
-                                            size(px(2.0), px(2.0)),
+                            // Classic size grip: three diagonal ridges
+                            // in the 13x13 bottom-right corner, each
+                            // ridge a 2px shadow line with a 1px
+                            // highlight below-right of it, running
+                            // NE-SW (from the right edge down to the
+                            // bottom edge) so the triangle fills the
+                            // corner. The old dotted version had the
+                            // triangle mirrored (apex at top-left).
+                            let right =
+                                (f32::from(bounds.origin.x + bounds.size.width)).round() as i32;
+                            let bottom =
+                                (f32::from(bounds.origin.y + bounds.size.height)).round() as i32;
+                            let mut dot = |dx: i32, dy: i32, color: Rgb| {
+                                window.paint_quad(fill(
+                                    Bounds::new(
+                                        point(
+                                            px((right - 1 - dx) as f32),
+                                            px((bottom - 1 - dy) as f32),
                                         ),
-                                        scheme.control_dark,
-                                    ));
+                                        size(px(1.0), px(1.0)),
+                                    ),
+                                    color,
+                                ));
+                            };
+                            // Face triangle first: erases the last
+                            // panel's etched corner under the grip.
+                            for dy in 0..13 {
+                                for dx in 0..(13 - dy) {
+                                    dot(dx, dy, scheme.control);
+                                }
+                            }
+                            // Diagonals dx+dy = d. Shadow pairs at
+                            // d = 1,2 / 5,6 / 9,10, highlight at
+                            // d = 3 / 7 / 11 (4px pitch).
+                            for d in 0..13 {
+                                let color = if [1, 2, 5, 6, 9, 10].contains(&d) {
+                                    Some(scheme.control_dark)
+                                } else if [3, 7, 11].contains(&d) {
+                                    Some(scheme.control_light_light)
+                                } else {
+                                    None
+                                };
+                                if let Some(color) = color {
+                                    for dx in 0..=d {
+                                        dot(dx, d - dx, color);
+                                    }
                                 }
                             }
                         },
@@ -2128,7 +2174,7 @@ impl RenderOnce for ScrollBar {
                     .on_mouse_up(MouseButton::Left, move |_, window, cx| {
                         up_handler(window, cx)
                     })
-                    .child(bevel_overlay(BevelStyle::Raised, scheme)),
+                    .child(bevel_overlay(BevelStyle::AltRaised, scheme)),
             );
 
         let (first, second) = if vertical {
@@ -2209,60 +2255,21 @@ impl MessageBox {
 }
 
 fn message_icon(icon: MessageBoxIcon, scheme: Scheme) -> AnyElement {
-    // 32x32 pixel icon drawn with quads: circle + glyph, own artwork.
-    canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            let (bg, glyph) = match icon {
-                MessageBoxIcon::Information => (crate::theme::Rgb(0x0000a8), "i"),
-                MessageBoxIcon::Warning => (crate::theme::Rgb(0xffff00), "!"),
-                MessageBoxIcon::Error => (crate::theme::Rgb(0xa80000), "x"),
-                MessageBoxIcon::Question => (crate::theme::Rgb(0x0000a8), "?"),
-            };
-            let _ = glyph;
-            // Disc approximated by stacked rows.
-            let rows: &[(f32, f32, f32)] = &[
-                (10.0, 1.0, 12.0),
-                (6.0, 3.0, 20.0),
-                (4.0, 5.0, 24.0),
-                (2.0, 8.0, 28.0),
-                (1.0, 12.0, 30.0),
-                (1.0, 20.0, 30.0),
-                (2.0, 24.0, 28.0),
-                (4.0, 27.0, 24.0),
-                (6.0, 29.0, 20.0),
-                (10.0, 31.0, 12.0),
-            ];
-            for (x, y, w) in rows {
-                let h: f32 = if *y == 12.0 || *y == 20.0 { 8.0 } else { 2.0 };
-                window.paint_quad(fill(
-                    Bounds::new(
-                        point(bounds.origin.x + px(*x), bounds.origin.y + px(*y)),
-                        size(px(*w), px(h.min(32.0f32 - *y))),
-                    ),
-                    bg,
-                ));
-            }
-            let _ = scheme;
-        },
-    )
-    .absolute()
-    .top_0()
-    .left_0()
-    .size_full()
-    .into_any_element()
+    // 32px pixel icon (2x the 16 grid). The old version was a rough
+    // disc with a 20px bold text glyph ("i" / "!" / "x" / "?") on top.
+    let kind = match icon {
+        MessageBoxIcon::Information => crate::icon::IconKind::Info,
+        MessageBoxIcon::Warning => crate::icon::IconKind::Warning,
+        MessageBoxIcon::Error => crate::icon::IconKind::Error,
+        MessageBoxIcon::Question => crate::icon::IconKind::Question,
+    };
+    crate::icon::icon(kind, 32.0, scheme, false)
 }
 
 impl RenderOnce for MessageBox {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let scheme = self.scheme;
         let on_button = self.on_button;
-        let glyph = match self.icon {
-            MessageBoxIcon::Information => "i",
-            MessageBoxIcon::Warning => "!",
-            MessageBoxIcon::Error => "×",
-            MessageBoxIcon::Question => "?",
-        };
         crate::window_frame::ClassicWindow::new(self.title, scheme)
             .child(
                 div()
@@ -2276,25 +2283,7 @@ impl RenderOnce for MessageBox {
                             .w(px(32.0))
                             .h(px(32.0))
                             .flex_none()
-                            .child(message_icon(self.icon, scheme))
-                            .child(
-                                div()
-                                    .absolute()
-                                    .top_0()
-                                    .left_0()
-                                    .size_full()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_size(px(20.0))
-                                    .font_weight(gpui_kit::FontWeight::BOLD)
-                                    .text_color(if self.icon == MessageBoxIcon::Warning {
-                                        scheme.control_text
-                                    } else {
-                                        scheme.highlight_text
-                                    })
-                                    .child(glyph),
-                            ),
+                            .child(message_icon(self.icon, scheme)),
                     )
                     .child(
                         div()
