@@ -11,7 +11,7 @@ use gpui_kit::{
 };
 
 use crate::metrics;
-use crate::theme::{FONT_FAMILY, Scheme};
+use crate::theme::{Scheme, classic_font};
 
 pub type ClickHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 /// Pointer-move handler shared by a drag source and its capture overlay.
@@ -24,7 +24,7 @@ pub type ChangeHandler = Rc<dyn Fn(f32, &mut Window, &mut App)>;
 
 pub fn base_font(scheme: Scheme) -> gpui_kit::Div {
     div()
-        .font_family(FONT_FAMILY)
+        .font(classic_font())
         .text_size(px(metrics::FONT_SIZE))
         .line_height(relative(1.0))
         .text_color(scheme.control_text)

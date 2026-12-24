@@ -591,6 +591,21 @@ impl Default for Scheme {
 pub const FONT_FAMILY: &str = "Tahoma";
 pub const FONT_FALLBACKS: &[&str] = &["MS UI Gothic", "Gulim", "sans-serif"];
 
+/// The classic UI font with its fallback stack applied, so Japanese
+/// text resolves to MS UI Gothic and Korean text to Gulim on Windows
+/// instead of whatever the platform fallback picks.
+pub(crate) fn classic_font() -> gpui_kit::Font {
+    gpui_kit::Font {
+        family: FONT_FAMILY.into(),
+        features: gpui_kit::FontFeatures::default(),
+        fallbacks: Some(gpui_kit::FontFallbacks::from_fonts(
+            FONT_FALLBACKS.iter().map(|s| s.to_string()).collect(),
+        )),
+        weight: gpui_kit::FontWeight::NORMAL,
+        style: gpui_kit::FontStyle::Normal,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

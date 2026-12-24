@@ -21,7 +21,7 @@ use crate::access_key;
 use crate::bevel::{BevelStyle, bevel_overlay};
 use crate::label::Label;
 use crate::metrics;
-use crate::theme::{FONT_FAMILY, Scheme};
+use crate::theme::{Scheme, classic_font};
 
 #[derive(Clone)]
 pub struct MenuItem {
@@ -415,7 +415,7 @@ fn menu_content(
         .p(px(2.0))
         .flex()
         .flex_col()
-        .font_family(FONT_FAMILY)
+        .font(classic_font())
         .text_size(px(metrics::FONT_SIZE))
         .on_mouse_down_out(move |_, window, cx| {
             // Win98: clicking elsewhere dismisses the menu and the
@@ -801,7 +801,7 @@ impl RenderOnce for MenuBar {
             .flex_row()
             .items_center()
             .px(px(2.0))
-            .font_family(FONT_FAMILY)
+            .font(classic_font())
             .text_size(px(metrics::FONT_SIZE))
             .text_color(scheme.menu_text)
             .track_focus(&focus.tab_index(0).tab_stop(false))

@@ -1940,10 +1940,16 @@ impl Gallery {
 fn main() {
     gpui_98::application().run(|cx| {
         gpui_98::init(cx);
-        // A/B capture aid: GPUI98_GRAYSCALE=1 forces the pre-patch
-        // grayscale rendering in the same binary/scene.
-        if std::env::var_os("GPUI98_GRAYSCALE").is_some() {
-            cx.set_text_rendering_mode(gpui_98::kit::TextRenderingMode::Grayscale);
+        // Default is grayscale over the classic font stack. The 1-bit
+        // aliased texture is an explicit opt-in: build with
+        // --features aliased-text and set GPUI98_ALIASED=1.
+        if std::env::var_os("GPUI98_ALIASED").is_some() {
+            #[cfg(feature = "aliased-text")]
+            cx.set_text_rendering_mode(gpui_98::kit::TextRenderingMode::Aliased);
+            #[cfg(not(feature = "aliased-text"))]
+            eprintln!(
+                "GPUI98_ALIASED set but built without --features aliased-text; staying grayscale"
+            );
         }
         let bounds = Bounds::new(point(px(80.0), px(60.0)), size(px(760.0), px(470.0)));
         let options = gpui_98::kit::WindowOptions {

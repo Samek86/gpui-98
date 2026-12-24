@@ -114,17 +114,27 @@ pub fn application() -> gpui_kit::Application {
 
 /// Initialize gpui-base infrastructure and classic text rendering.
 ///
-/// With the `aliased-text` feature (and the gpui patch it requires,
-/// see `docs/font.md`) text renders aliased: 1-bit glyph masks on
-/// integer origins, the Windows 98 bitmap-font texture, including
-/// text typed into inputs. Without the feature, grayscale rendering
-/// is the closest stock GPUI gets.
+/// The default is grayscale antialiasing over the classic font stack
+/// (Tahoma, then MS UI Gothic / Gulim; see `docs/font.md`): similar
+/// glyphs, smooth edges, no subpixel color fringe. The 1-bit aliased
+/// bitmap texture is available as an explicit opt-in through
+/// `init_aliased` with the `aliased-text` feature.
 pub fn init(cx: &mut gpui_kit::App) {
     gpui_kit::base::init(cx);
-    #[cfg(feature = "aliased-text")]
-    cx.set_text_rendering_mode(gpui_kit::TextRenderingMode::Aliased);
-    #[cfg(not(feature = "aliased-text"))]
     cx.set_text_rendering_mode(gpui_kit::TextRenderingMode::Grayscale);
+}
+
+/// Initialize like [`init`], but render text aliased: 1-bit glyph
+/// masks on integer origins, the Windows 98 bitmap-font texture,
+/// including text typed into inputs.
+///
+/// Requires the `aliased-text` feature and the gpui patch it depends
+/// on (see `docs/font.md`). Opt-in only: at 11px the thresholded
+/// outlines read as broken-up, so this is not the default.
+#[cfg(feature = "aliased-text")]
+pub fn init_aliased(cx: &mut gpui_kit::App) {
+    gpui_kit::base::init(cx);
+    cx.set_text_rendering_mode(gpui_kit::TextRenderingMode::Aliased);
 }
 
 /// Open a window with client-side classic chrome: no native title bar,

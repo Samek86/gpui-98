@@ -16,7 +16,7 @@ use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
 use crate::bevel::{BevelStyle, bevel_overlay, focus_rect_overlay, focus_rect_overlay_margins};
 use crate::label::Label;
 use crate::metrics;
-use crate::theme::{FONT_FAMILY, Scheme};
+use crate::theme::{Scheme, classic_font};
 
 type MultiSelectHandler = Rc<dyn Fn(Vec<usize>, &mut Window, &mut App)>;
 pub type ClickHandler = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -50,7 +50,7 @@ fn set_bool(state: &Entity<bool>, value: bool, cx: &mut App) {
 
 fn base_font(scheme: Scheme) -> gpui_kit::Div {
     div()
-        .font_family(FONT_FAMILY)
+        .font(classic_font())
         .text_size(px(metrics::FONT_SIZE))
         .line_height(relative(1.0))
         .text_color(scheme.control_text)

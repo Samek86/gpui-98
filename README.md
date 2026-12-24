@@ -60,13 +60,16 @@ underline the key automatically.
 Run the gallery:
 
 ```sh
-cargo run --example gallery --features aliased-text
+cargo run --example gallery
 ```
 
-The `aliased-text` feature renders text the Windows 98 way: 1-bit
-glyph masks, no antialiasing, including typed input text. It needs a
-small patch to GPUI (`patches/gpui-aliased-text.patch`, vendored for
-this repository's builds); downstream apps add the same
+Text renders grayscale-antialiased over the classic font stack
+(Tahoma, then MS UI Gothic / Gulim, 11px): similar glyphs, smooth
+edges, no subpixel fringe. The exact 1-bit bitmap texture is an
+opt-in: the `aliased-text` feature plus `gpui_98::init_aliased`
+(gallery: `--features aliased-text` and `GPUI98_ALIASED=1`). It needs
+a small patch to GPUI (`patches/gpui-aliased-text.patch`, vendored
+for this repository's builds); downstream apps add the same
 `[patch.crates-io]` entry to their workspace. See `docs/font.md`.
 
 ## Design rules
@@ -82,10 +85,11 @@ this repository's builds); downstream apps add the same
 
 ## Limitations
 
-GPUI has no antialiasing-off text mode, so glyph edges are
-grayscale-softened instead of aliased, and Microsoft fonts (MS Sans
-Serif, MS UI Gothic, Gulim) are referenced by name, never bundled.
-See [docs/font.md](docs/font.md) for the full analysis.
+By default glyph edges are grayscale-softened rather than aliased
+(the 1-bit texture is opt-in, above), Latin glyphs are Tahoma rather
+than MS Sans Serif, and Microsoft fonts (MS Sans Serif, MS UI
+Gothic, Gulim) are referenced by name, never bundled. See
+[docs/font.md](docs/font.md) for the full analysis.
 
 ## Credits
 

@@ -18,8 +18,10 @@ datagrid = []
 colorpicker = []
 dock = []
 # Aliased (AA-off, 1-bit) text: the Windows 98 bitmap-font texture.
-# Requires the gpui patch in patches/gpui-aliased-text.patch (vendored
-# under vendor/gpui for this repository's own builds). Downstream
+# Opt-in only; the default rendering is grayscale over the classic
+# font stack (Tahoma / MS UI Gothic / Gulim). Requires the gpui patch
+# in patches/gpui-aliased-text.patch (vendored under vendor/gpui for
+# this repository's own builds). Downstream
 # applications must add the same [patch.crates-io] entry to their own
 # workspace Cargo.toml; a patch declared here does not propagate to
 # crates.io consumers. Without the patch this feature does not
@@ -39,7 +41,6 @@ gpui = { path = "vendor/gpui" }
 
 [[example]]
 name = "gallery"
-required-features = ["aliased-text"]
 
 [profile.release]
 strip = "symbols"

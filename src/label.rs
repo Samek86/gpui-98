@@ -5,7 +5,7 @@ use gpui_kit::{AnyElement, IntoElement, ParentElement, Styled, div, px, relative
 
 use crate::access_key;
 use crate::metrics;
-use crate::theme::{FONT_FAMILY, Rgb, Scheme};
+use crate::theme::{Rgb, Scheme, classic_font};
 
 /// A text label in the classic font. `&` marks the access key.
 #[derive(Clone)]
@@ -56,7 +56,7 @@ fn spans(text: &str, color: Rgb, bold: bool, size: f32) -> AnyElement {
     let base = div()
         .flex()
         .flex_row()
-        .font_family(FONT_FAMILY)
+        .font(classic_font())
         .text_size(px(size))
         .line_height(relative(1.0))
         .text_color(color)
