@@ -659,6 +659,7 @@ fn move_path(src: &Path, dst: &Path) -> Result<(), String> {
 
 /// Move `path` into a freedesktop-style trash directory
 /// (`files/` + `info/*.trashinfo`), picking a free name.
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
 fn trash_into(trash_dir: &Path, path: &Path) -> Result<(), String> {
     let files = trash_dir.join("files");
     let info = trash_dir.join("info");
