@@ -8,7 +8,7 @@ A Windows 98 UI kit for [GPUI](https://gpui.rs): pixel bevels, classic
 controls, and the original system-color schemes, so Rust desktop apps
 can be built in that exact look — easily.
 
-![Explorer sample](captures/explorer-details.png)
+![Explorer sample on Windows](captures/explorer-details-windows.png)
 
 GPUI Kit gives you a polished modern design system. gpui-98 is the
 opposite: silver `#c0c0c0`, navy title gradients, 1px bevels, dotted
@@ -17,7 +17,7 @@ It builds on GPUI Kit's unstyled `gpui-base` primitives and owns the
 whole presentation itself. No Microsoft assets are included; every
 icon is original pixel art drawn in the same shapes.
 
-![Component gallery](captures/gallery.png)
+![Component gallery on Windows](captures/gallery-windows.png)
 
 ## Status
 

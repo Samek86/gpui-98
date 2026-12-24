@@ -9,7 +9,7 @@
 そのまま再現し、Rust のデスクトップアプリをあの見た目のまま簡単に
 作れるようにします。
 
-![エクスプローラサンプル](captures/explorer-details.png)
+![エクスプローラサンプル（Windows 実機）](captures/explorer-details-windows.png)
 
 GPUI Kit が洗練されたモダンなデザインシステムだとすれば、gpui-98 は
 その正反対です。銀色 `#c0c0c0`、紺色のタイトルグラデーション、1px の
@@ -19,7 +19,7 @@ GPUI Kit が洗練されたモダンなデザインシステムだとすれば�
 Microsoft のアセットは一切含まず、アイコンはすべて同じ形に描き起こした
 オリジナルのピクセルアートです。
 
-![コンポーネントギャラリー](captures/gallery.png)
+![コンポーネントギャラリー（Windows 実機）](captures/gallery-windows.png)
 
 ## ステータス
 

@@ -8,7 +8,7 @@
 클래식 컨트롤, 그리고 당시 시스템 색상 스킴을 그대로 재현해 Rust
 데스크톱 앱을 그 모습 그대로 쉽게 만들 수 있게 합니다.
 
-![탐색기 샘플](captures/explorer-details.png)
+![탐색기 샘플 (Windows 실기)](captures/explorer-details-windows.png)
 
 GPUI Kit가 세련된 모던 디자인 시스템이라면 gpui-98은 정반대입니다.
 은색 `#c0c0c0`, 남색 제목 그라데이션, 1px 베벨, 점선 포커스 사각형,
@@ -17,7 +17,7 @@ GPUI Kit의 스타일 없는 `gpui-base` 프리미티브 위에 구축하고 겉
 전체를 직접 그립니다. Microsoft 에셋은 전혀 포함하지 않으며, 아이콘은
 모두 같은 형태로 다시 그린 자체 픽셀 아트입니다.
 
-![컴포넌트 갤러리](captures/gallery.png)
+![컴포넌트 갤러리 (Windows 실기)](captures/gallery-windows.png)
 
 ## 상태
 
