@@ -1177,6 +1177,7 @@ pub struct GridSplitter {
     scheme: Scheme,
     vertical: bool,
     disabled: bool,
+    plain: bool,
     on_drag: Option<DeltaHandler>,
 }
 
@@ -1187,12 +1188,19 @@ impl GridSplitter {
             scheme,
             vertical: true,
             disabled: false,
+            plain: false,
             on_drag: None,
         }
     }
     /// `true`: vertical bar (divides left/right, drags horizontally).
     pub fn vertical(mut self, vertical: bool) -> Self {
         self.vertical = vertical;
+        self
+    }
+    /// Plain face-gray bar with no bevel or grip dots, 4px wide
+    /// (Explorer's pane splitter).
+    pub fn plain(mut self, plain: bool) -> Self {
+        self.plain = plain;
         self
     }
     pub fn disabled(mut self, disabled: bool) -> Self {
@@ -1210,6 +1218,7 @@ impl RenderOnce for GridSplitter {
         let scheme = self.scheme;
         let vertical = self.vertical;
         let disabled = self.disabled;
+        let plain = self.plain;
         let state = keyed(&self.id, "state", window, cx, |_, _| SplitterState {
             dragging: false,
             hovered: false,
@@ -1299,12 +1308,12 @@ impl RenderOnce for GridSplitter {
             .flex_none()
             .bg(scheme.control)
             .when(vertical, |d| {
-                d.w(px(metrics::SPLITTER_SIZE))
+                d.w(px(if plain { 4.0 } else { metrics::SPLITTER_SIZE }))
                     .self_stretch()
                     .cursor_col_resize()
             })
             .when(!vertical, |d| {
-                d.h(px(metrics::SPLITTER_SIZE))
+                d.h(px(if plain { 4.0 } else { metrics::SPLITTER_SIZE }))
                     .self_stretch()
                     .cursor_row_resize()
             })
@@ -1355,15 +1364,16 @@ impl RenderOnce for GridSplitter {
                         }
                     })
             })
-            .child(grip)
-            .child(bevel_overlay(
-                if dragging {
-                    BevelStyle::ThinPressed
-                } else {
-                    BevelStyle::ThinRaised
-                },
-                scheme,
-            ))
+            .when(!plain, |d| {
+                d.child(grip).child(bevel_overlay(
+                    if dragging {
+                        BevelStyle::ThinPressed
+                    } else {
+                        BevelStyle::ThinRaised
+                    },
+                    scheme,
+                ))
+            })
             .when(focused, |d| {
                 d.child(focus_rect_overlay(1.0, scheme.control_text))
             })
@@ -1393,6 +1403,7 @@ pub struct SplitView {
     vertical: bool,
     ratio: f32,
     disabled: bool,
+    plain_splitter: bool,
     first: Option<AnyElement>,
     second: Option<AnyElement>,
     on_ratio: Option<DeltaHandler>,
@@ -1406,6 +1417,7 @@ impl SplitView {
             vertical: true,
             ratio: 0.5,
             disabled: false,
+            plain_splitter: false,
             first: None,
             second: None,
             on_ratio: None,
@@ -1422,6 +1434,11 @@ impl SplitView {
     }
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+    /// Plain 4px face-gray splitter (Explorer panes).
+    pub fn plain_splitter(mut self, plain: bool) -> Self {
+        self.plain_splitter = plain;
         self
     }
     pub fn first(mut self, element: impl IntoElement) -> Self {
@@ -1501,6 +1518,7 @@ impl RenderOnce for SplitView {
             .child(
                 GridSplitter::new((self.id.clone(), "splitter"), scheme)
                     .vertical(vertical)
+                    .plain(self.plain_splitter)
                     .disabled(self.disabled)
                     .on_drag(move |delta, window, cx| {
                         let bounds = *drag_bounds.read(cx);

@@ -21,6 +21,7 @@ use gpui_kit::{
 use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
 
 use crate::bevel::{BevelStyle, bevel_overlay};
+use crate::icon::IconKind;
 use crate::label::Label;
 use crate::metrics;
 use crate::theme::Scheme;
@@ -35,6 +36,7 @@ pub struct ClassicWindow {
     title: String,
     scheme: Scheme,
     active: bool,
+    icon: Option<IconKind>,
     children: Vec<AnyElement>,
 }
 
@@ -44,11 +46,18 @@ impl ClassicWindow {
             title: title.into(),
             scheme,
             active: true,
+            icon: None,
             children: Vec::new(),
         }
     }
     pub fn active(mut self, active: bool) -> Self {
         self.active = active;
+        self
+    }
+    /// 16px caption icon left of the title (the window's own icon,
+    /// like Explorer's folder-with-magnifier).
+    pub fn icon(mut self, kind: IconKind) -> Self {
+        self.icon = Some(kind);
         self
     }
 }
@@ -195,7 +204,7 @@ impl RenderOnce for ClassicWindow {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .pl(px(6.0))
+                    .pl(px(if self.icon.is_some() { 2.0 } else { 6.0 }))
                     .pr(px(2.0))
                     .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                         if platform_owns_caption() {
@@ -226,6 +235,17 @@ impl RenderOnce for ClassicWindow {
                             move_origin.update(cx, |v, _| *v = None);
                             window.start_window_move();
                         }
+                    })
+                    .when_some(self.icon, |d, kind| {
+                        d.child(
+                            div()
+                                .w(px(16.0))
+                                .h(px(16.0))
+                                .flex_none()
+                                .mr(px(4.0))
+                                .window_control_area(WindowControlArea::Drag)
+                                .child(crate::icon::icon(kind, 16.0, scheme, false)),
+                        )
                     })
                     .child(
                         // Drag area is the title strip only, not the whole

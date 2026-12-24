@@ -337,6 +337,9 @@ struct TreeState {
     scroll: usize,
     last_selected: Option<Vec<usize>>,
     scrolled_to_selection: bool,
+    /// Horizontal scroll offset in px + measured viewport width.
+    hscroll: f32,
+    width: f32,
 }
 
 struct FlatRow {
@@ -389,9 +392,9 @@ fn flatten_tree(
     }
 }
 
-/// Dotted connector lines for one 16x16 indent segment. The vertical
+/// Dotted connector lines for one 19x17 indent segment. The vertical
 /// runs through x=7 (center of the 9px +/- box at x=3..12), the
-/// horizontal stub at y=7 reaches from the vertical to the icon.
+/// horizontal stub at y=8 reaches from the vertical to the icon.
 fn tree_lines(scheme: Scheme, v_top: bool, v_bottom: bool, horizontal: bool) -> AnyElement {
     canvas(
         |_, _, _| {},
@@ -407,22 +410,22 @@ fn tree_lines(scheme: Scheme, v_top: bool, v_bottom: bool, horizontal: bool) -> 
             };
             if v_top {
                 let mut y = 0.0;
-                while y <= 6.0 {
+                while y <= 7.0 {
                     dot(7.0, y);
                     y += 2.0;
                 }
             }
             if v_bottom {
-                let mut y = 8.0;
-                while y <= 14.0 {
+                let mut y = 9.0;
+                while y <= 16.0 {
                     dot(7.0, y);
                     y += 2.0;
                 }
             }
             if horizontal {
                 let mut x = 9.0;
-                while x <= 15.0 {
-                    dot(x, 7.0);
+                while x <= 17.0 {
+                    dot(x, 8.0);
                     x += 2.0;
                 }
             }
@@ -476,6 +479,9 @@ pub struct TreeView {
     selected: Option<Vec<usize>>,
     height: f32,
     disabled: bool,
+    show_selection_always: bool,
+    always_scrollbars: bool,
+    root_box: bool,
     on_select: Option<TreeSelectHandler>,
     on_expand: Option<TreeExpandHandler>,
 }
@@ -489,9 +495,30 @@ impl TreeView {
             selected: None,
             height: 160.0,
             disabled: false,
+            show_selection_always: false,
+            always_scrollbars: false,
+            root_box: true,
             on_select: None,
             on_expand: None,
         }
+    }
+    /// TVS_SHOWSELALWAYS: selection stays navy when unfocused
+    /// (Explorer's folder tree).
+    pub fn show_selection_always(mut self, always: bool) -> Self {
+        self.show_selection_always = always;
+        self
+    }
+    /// Both scrollbars always present (Explorer panes), horizontal
+    /// scrolling included; inert bars show disabled arrows.
+    pub fn always_scrollbars(mut self, always: bool) -> Self {
+        self.always_scrollbars = always;
+        self
+    }
+    /// `false`: the root row has no +/- box and no indent segment
+    /// (Explorer's デスクトップ root).
+    pub fn root_box(mut self, root_box: bool) -> Self {
+        self.root_box = root_box;
+        self
     }
     pub fn nodes(mut self, nodes: Vec<TreeNode>) -> Self {
         self.nodes = nodes;
@@ -533,6 +560,9 @@ impl RenderOnce for TreeView {
         let (entity, state) = shared::<TreeState>(&self.id, "state", window, cx);
         let focus = focus_handle(&self.id, window, cx);
         let focused = focus.is_focused(window) && !disabled;
+        let selection_shown = focused || self.show_selection_always;
+        let root_box = self.root_box;
+        let always_scrollbars = self.always_scrollbars;
 
         // First render: roots expanded, ancestors of the selection open.
         {
@@ -572,9 +602,34 @@ impl RenderOnce for TreeView {
             &mut rows,
         );
         let total = rows.len();
-        let visible = (((self.height - metrics::LIST_PADDING * 2.0) / metrics::TREE_ROW_HEIGHT)
+        let hbar_h = if always_scrollbars {
+            metrics::SCROLLBAR_SIZE
+        } else {
+            0.0
+        };
+        let visible = (((self.height - hbar_h - metrics::LIST_PADDING * 2.0)
+            / metrics::TREE_ROW_HEIGHT)
             .floor() as usize)
             .max(1);
+        // Estimated content width for the horizontal scrollbar:
+        // indent + icon + label (6px ASCII, 11px wide chars).
+        let content_w = rows
+            .iter()
+            .map(|r| {
+                let label_w: f32 = r
+                    .label
+                    .chars()
+                    .map(|c| if (c as u32) < 0x1100 { 6.0 } else { 11.0 })
+                    .sum();
+                (r.path.len() - 1) as f32 * metrics::TREE_INDENT + 24.0 + label_w + 8.0
+            })
+            .fold(0.0f32, f32::max);
+        let (hscroll, viewport_w) = {
+            let st = state.borrow();
+            (st.hscroll, st.width)
+        };
+        let max_hscroll = (content_w - viewport_w).max(0.0);
+        let hscroll = hscroll.min(max_hscroll);
         let selected_index = self
             .selected
             .as_ref()
@@ -647,8 +702,15 @@ impl RenderOnce for TreeView {
                 let mut segments: Vec<AnyElement> = Vec::new();
                 for level in 0..=depth {
                     let own = level == depth;
-                    let (v_top, v_bottom, horizontal) = if own {
-                        (!row.first_chain[level], !row.last_chain[level], true)
+                    let is_root_level = level == 0 && !root_box;
+                    let (v_top, v_bottom, horizontal) = if is_root_level {
+                        (false, false, false)
+                    } else if own {
+                        (
+                            !row.first_chain[level] || depth > 0,
+                            !row.last_chain[level],
+                            true,
+                        )
                     } else {
                         // Ancestor column: line continues only while
                         // that ancestor has later siblings.
@@ -656,11 +718,15 @@ impl RenderOnce for TreeView {
                     };
                     let mut segment = div()
                         .relative()
-                        .w(px(metrics::TREE_INDENT))
+                        .w(px(if is_root_level {
+                            3.0
+                        } else {
+                            metrics::TREE_INDENT
+                        }))
                         .h(px(metrics::TREE_ROW_HEIGHT))
                         .flex_none()
                         .child(tree_lines(scheme, v_top, v_bottom, horizontal));
-                    if own && row.has_children {
+                    if own && row.has_children && !is_root_level {
                         let toggle_state = state.clone();
                         let toggle_entity = entity.clone();
                         let toggle_focus = focus.clone();
@@ -681,7 +747,7 @@ impl RenderOnce for TreeView {
                                 ))
                                 .absolute()
                                 .left(px(3.0))
-                                .top(px(3.0))
+                                .top(px(4.0))
                                 .w(px(metrics::TREE_BOX_SIZE))
                                 .h(px(metrics::TREE_BOX_SIZE))
                                 .when(!disabled, |d| {
@@ -716,7 +782,7 @@ impl RenderOnce for TreeView {
                 let click_path = row.path.clone();
                 let click_has_children = row.has_children;
                 let label_color = if is_selected && !disabled {
-                    selection_text(scheme, focused)
+                    selection_text(scheme, selection_shown)
                 } else {
                     scheme.window_text
                 };
@@ -779,7 +845,7 @@ impl RenderOnce for TreeView {
                             .flex()
                             .items_center()
                             .when(is_selected && !disabled, |d| {
-                                d.bg(selection_bg(scheme, focused))
+                                d.bg(selection_bg(scheme, selection_shown))
                             })
                             .child(data_label(&row.label, scheme, label_color, disabled))
                             .when(is_selected && focused, |d| {
@@ -794,6 +860,11 @@ impl RenderOnce for TreeView {
         let wheel_entity = entity.clone();
         let scroll_handler_state = state.clone();
         let scroll_handler_entity = entity.clone();
+        let hscroll_state = state.clone();
+        let hscroll_entity = entity.clone();
+        let bounds_state = state.clone();
+        let bounds_entity = entity.clone();
+        let show_vscroll = max_scroll > 0 || always_scrollbars;
         base_font(scheme)
             .id(self.id.clone())
             .relative()
@@ -804,7 +875,7 @@ impl RenderOnce for TreeView {
                 scheme.window
             })
             .flex()
-            .flex_row()
+            .flex_col()
             .overflow_hidden()
             .when(!disabled, |d| {
                 d.track_focus(&focus.tab_index(0).tab_stop(true))
@@ -949,23 +1020,100 @@ impl RenderOnce for TreeView {
             .child(
                 div()
                     .flex_1()
-                    .p(px(metrics::LIST_PADDING))
                     .flex()
-                    .flex_col()
+                    .flex_row()
                     .overflow_hidden()
-                    .children(row_elements),
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .absolute()
+                                    .top(px(metrics::LIST_PADDING))
+                                    .left(px(metrics::LIST_PADDING - hscroll))
+                                    .w(px(content_w.max(1.0)))
+                                    .flex()
+                                    .flex_col()
+                                    .children(row_elements),
+                            )
+                            .child(
+                                canvas(
+                                    move |bounds, _, cx| {
+                                        let width = f32::from(bounds.size.width);
+                                        let mut s = bounds_state.borrow_mut();
+                                        if (s.width - width).abs() > 0.5 {
+                                            s.width = width;
+                                            drop(s);
+                                            notify(&bounds_entity, cx);
+                                        }
+                                    },
+                                    |_, _, _, _| {},
+                                )
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .size_full(),
+                            ),
+                    )
+                    .when(show_vscroll, |d| {
+                        d.child(
+                            ScrollBar::new((self.id.clone(), "scroll"), scheme)
+                                .vertical(true)
+                                .disabled(max_scroll == 0)
+                                .value(if max_scroll > 0 {
+                                    scroll as f32 / max_scroll as f32
+                                } else {
+                                    0.0
+                                })
+                                .thumb_fraction(visible as f32 / total.max(1) as f32)
+                                .on_change(move |value, _, cx| {
+                                    let mut s = scroll_handler_state.borrow_mut();
+                                    s.scroll = (value * max_scroll as f32).round() as usize;
+                                    drop(s);
+                                    notify(&scroll_handler_entity, cx);
+                                }),
+                        )
+                    }),
             )
-            .when(max_scroll > 0, |d| {
+            .when(always_scrollbars, |d| {
                 d.child(
-                    ScrollBar::new((self.id.clone(), "scroll"), scheme)
-                        .vertical(true)
-                        .value(scroll as f32 / max_scroll as f32)
-                        .thumb_fraction(visible as f32 / total as f32)
-                        .on_change(move |value, _, cx| {
-                            let mut s = scroll_handler_state.borrow_mut();
-                            s.scroll = (value * max_scroll as f32).round() as usize;
-                            drop(s);
-                            notify(&scroll_handler_entity, cx);
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_none()
+                        .child(
+                            div().flex_1().child(
+                                ScrollBar::new((self.id.clone(), "hscroll"), scheme)
+                                    .vertical(false)
+                                    .disabled(max_hscroll <= 0.0)
+                                    .value(if max_hscroll > 0.0 {
+                                        hscroll / max_hscroll
+                                    } else {
+                                        0.0
+                                    })
+                                    .thumb_fraction(if content_w > 0.0 {
+                                        (viewport_w / content_w).clamp(0.05, 1.0)
+                                    } else {
+                                        1.0
+                                    })
+                                    .on_change(move |value, _, cx| {
+                                        let mut s = hscroll_state.borrow_mut();
+                                        s.hscroll = value * max_hscroll;
+                                        drop(s);
+                                        notify(&hscroll_entity, cx);
+                                    }),
+                            ),
+                        )
+                        .when(show_vscroll, |d| {
+                            d.child(
+                                div()
+                                    .w(px(metrics::SCROLLBAR_SIZE))
+                                    .h(px(metrics::SCROLLBAR_SIZE))
+                                    .flex_none()
+                                    .bg(scheme.control),
+                            )
                         }),
                 )
             })
@@ -986,6 +1134,10 @@ pub struct HeaderControl {
     id: ElementId,
     scheme: Scheme,
     columns: Vec<(String, f32)>,
+    /// Per-column right alignment (Explorer's サイズ column).
+    alignments: Vec<bool>,
+    /// Controlled sort indicator; `None` = track clicks internally.
+    sort: Option<(usize, bool)>,
     disabled: bool,
     on_sort: Option<crate::common::SelectHandler>,
 }
@@ -996,12 +1148,24 @@ impl HeaderControl {
             id: id.into(),
             scheme,
             columns: Vec::new(),
+            alignments: Vec::new(),
+            sort: None,
             disabled: false,
             on_sort: None,
         }
     }
     pub fn columns(mut self, columns: Vec<(String, f32)>) -> Self {
         self.columns = columns;
+        self
+    }
+    pub fn alignments(mut self, alignments: Vec<bool>) -> Self {
+        self.alignments = alignments;
+        self
+    }
+    /// Show this sort arrow (column, ascending) instead of tracking
+    /// header clicks internally.
+    pub fn sort(mut self, sort: Option<(usize, bool)>) -> Self {
+        self.sort = sort;
         self
     }
     pub fn disabled(mut self, disabled: bool) -> Self {
@@ -1021,8 +1185,9 @@ impl RenderOnce for HeaderControl {
         let (entity, state) = shared::<HeaderState>(&self.id, "state", window, cx);
         let (sort, pressed) = {
             let s = state.borrow();
-            (s.sort, s.pressed)
+            (self.sort.or(s.sort), s.pressed)
         };
+        let alignments = self.alignments.clone();
         let on_sort = self.on_sort;
         base_font(scheme)
             .id(self.id.clone())
@@ -1091,7 +1256,13 @@ impl RenderOnce for HeaderControl {
                             .child(
                                 div()
                                     .flex_1()
-                                    .pl(px(if is_pressed { 7.0 } else { 6.0 }))
+                                    .flex()
+                                    .when(alignments.get(i).copied().unwrap_or(false), |d| {
+                                        d.justify_end().pr(px(6.0))
+                                    })
+                                    .when(!alignments.get(i).copied().unwrap_or(false), |d| {
+                                        d.pl(px(if is_pressed { 5.0 } else { 4.0 }))
+                                    })
                                     .pt(px(if is_pressed { 1.0 } else { 0.0 }))
                                     .overflow_hidden()
                                     .whitespace_nowrap()
@@ -1131,6 +1302,45 @@ impl RenderOnce for HeaderControl {
                     }),
             )
     }
+}
+
+/// Wrap an icon-mode label to at most two lines of ~70px
+/// (6px ASCII, 11px wide chars), ellipsis when longer, like
+/// Explorer's large-icon labels.
+fn wrap_icon_label(label: &str) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut line = String::new();
+    let mut width = 0.0f32;
+    for ch in label.chars() {
+        let w = if (ch as u32) < 0x1100 { 6.0 } else { 11.0 };
+        if width + w > 70.0 && !line.is_empty() {
+            lines.push(std::mem::take(&mut line));
+            width = 0.0;
+            if lines.len() == 2 {
+                break;
+            }
+        }
+        line.push(ch);
+        width += w;
+    }
+    if lines.len() < 2 && !line.is_empty() {
+        lines.push(line);
+    }
+    if lines.len() == 2 {
+        let joined: String = lines.concat();
+        if joined.chars().count() < label.chars().count() {
+            let second = lines[1].clone();
+            let trimmed: String = second
+                .chars()
+                .take(second.chars().count().saturating_sub(1))
+                .collect();
+            lines[1] = format!("{trimmed}…");
+        }
+    }
+    if lines.is_empty() {
+        lines.push(String::new());
+    }
+    lines
 }
 
 // ---------------------------------------------------------------- ListView
@@ -1177,6 +1387,8 @@ struct ListState {
     width: f32,
     last_selected: Option<usize>,
     last_mode: Option<ListViewMode>,
+    /// Details horizontal scroll offset in px.
+    hscroll: f32,
 }
 
 #[derive(IntoElement)]
@@ -1187,8 +1399,12 @@ pub struct ListView {
     mode: ListViewMode,
     selected: Option<usize>,
     columns: Vec<(String, f32)>,
+    column_alignments: Vec<bool>,
+    sort: Option<(usize, bool)>,
     height: f32,
     disabled: bool,
+    show_selection_always: bool,
+    always_scrollbars: bool,
     on_select: Option<crate::common::SelectHandler>,
     on_sort: Option<crate::common::SelectHandler>,
     on_activate: Option<crate::common::SelectHandler>,
@@ -1203,12 +1419,36 @@ impl ListView {
             mode: ListViewMode::Details,
             selected: None,
             columns: Vec::new(),
+            column_alignments: Vec::new(),
+            sort: None,
             height: 160.0,
             disabled: false,
+            show_selection_always: false,
+            always_scrollbars: false,
             on_select: None,
             on_sort: None,
             on_activate: None,
         }
+    }
+    /// Per-column right alignment (Explorer's サイズ column).
+    pub fn column_alignments(mut self, alignments: Vec<bool>) -> Self {
+        self.column_alignments = alignments;
+        self
+    }
+    /// Current sort (column, ascending) shown in the header.
+    pub fn sort(mut self, sort: Option<(usize, bool)>) -> Self {
+        self.sort = sort;
+        self
+    }
+    /// LVS_SHOWSELALWAYS: selection stays navy when unfocused.
+    pub fn show_selection_always(mut self, always: bool) -> Self {
+        self.show_selection_always = always;
+        self
+    }
+    /// Both scrollbars always present (Explorer panes).
+    pub fn always_scrollbars(mut self, always: bool) -> Self {
+        self.always_scrollbars = always;
+        self
     }
     pub fn items(mut self, items: Vec<ListViewItem>) -> Self {
         self.items = items;
@@ -1257,6 +1497,10 @@ impl RenderOnce for ListView {
         let (entity, state) = shared::<ListState>(&self.id, "state", window, cx);
         let focus = focus_handle(&self.id, window, cx);
         let focused = focus.is_focused(window) && !disabled;
+        let selection_shown = focused || self.show_selection_always;
+        let always_scrollbars = self.always_scrollbars;
+        let alignments = self.column_alignments.clone();
+        let sort_prop = self.sort;
         let total = self.items.len();
         let selected = self.selected.filter(|i| *i < total);
         let on_select = self.on_select;
@@ -1268,7 +1512,12 @@ impl RenderOnce for ListView {
         } else {
             0.0
         };
-        let inner_h = (self.height - header_h - metrics::LIST_PADDING * 2.0).max(16.0);
+        let hbar_h = if always_scrollbars {
+            metrics::SCROLLBAR_SIZE
+        } else {
+            0.0
+        };
+        let inner_h = (self.height - header_h - hbar_h - metrics::LIST_PADDING * 2.0).max(16.0);
         let (row_h, cell_w) = match mode {
             ListViewMode::Icon => (metrics::LISTVIEW_ICON_CELL_H, metrics::LISTVIEW_ICON_CELL_W),
             ListViewMode::SmallIcon => (metrics::LISTVIEW_SMALL_ROW_HEIGHT, 168.0),
@@ -1330,6 +1579,9 @@ impl RenderOnce for ListView {
         } else {
             self.columns.clone()
         };
+        let columns_w: f32 = columns.iter().map(|(_, w)| *w).sum();
+        let max_hscroll = (columns_w + metrics::LIST_PADDING * 2.0 - viewport_w).max(0.0);
+        let details_hscroll = state.borrow().hscroll.min(max_hscroll);
 
         // ---- item element builders
         let on_activate = self.on_activate;
@@ -1372,8 +1624,10 @@ impl RenderOnce for ListView {
                     .take(rows_per_col)
                     .map(|(i, item)| {
                         let is_sel = selected == Some(i) && !disabled;
+                        // Explorer: navy behind the name text only;
+                        // sub-columns stay black on white.
                         let text_color = if is_sel {
-                            selection_text(scheme, focused)
+                            selection_text(scheme, selection_shown)
                         } else {
                             scheme.window_text
                         };
@@ -1410,6 +1664,9 @@ impl RenderOnce for ListView {
                                             .px(px(2.0))
                                             .overflow_hidden()
                                             .whitespace_nowrap()
+                                            .when(is_sel, |d| {
+                                                d.bg(selection_bg(scheme, selection_shown))
+                                            })
                                             .child(data_label(
                                                 &item.label,
                                                 scheme,
@@ -1426,16 +1683,18 @@ impl RenderOnce for ListView {
                             } else {
                                 let text =
                                     item.columns.get(ci - 1).map(|s| s.as_str()).unwrap_or("");
+                                let right = alignments.get(ci).copied().unwrap_or(false);
                                 div()
                                     .w(px(*width))
                                     .h_full()
                                     .flex_none()
                                     .flex()
                                     .items_center()
+                                    .when(right, |d| d.justify_end())
                                     .overflow_hidden()
                                     .whitespace_nowrap()
                                     .px(px(6.0))
-                                    .child(data_label(text, scheme, text_color, disabled))
+                                    .child(data_label(text, scheme, scheme.window_text, disabled))
                             };
                             cells.push(cell.into_any_element());
                         }
@@ -1445,7 +1704,6 @@ impl RenderOnce for ListView {
                             .flex()
                             .flex_row()
                             .overflow_hidden()
-                            .when(is_sel, |d| d.bg(selection_bg(scheme, focused)))
                             .when(!disabled, |d| {
                                 d.on_mouse_down(MouseButton::Left, make_click(i))
                                     .on_mouse_down(MouseButton::Right, make_right_click(i))
@@ -1456,11 +1714,17 @@ impl RenderOnce for ListView {
                     .collect();
                 div()
                     .flex_1()
-                    .p(px(metrics::LIST_PADDING))
-                    .flex()
-                    .flex_col()
+                    .relative()
                     .overflow_hidden()
-                    .children(rows)
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(metrics::LIST_PADDING))
+                            .left(px(metrics::LIST_PADDING - details_hscroll))
+                            .flex()
+                            .flex_col()
+                            .children(rows),
+                    )
                     .into_any_element()
             }
             ListViewMode::Icon => {
@@ -1501,19 +1765,27 @@ impl RenderOnce for ListView {
                                     .relative()
                                     .mt(px(2.0))
                                     .px(px(2.0))
-                                    .max_w(px(metrics::LISTVIEW_ICON_CELL_W - 4.0))
+                                    .w(px(metrics::LISTVIEW_ICON_CELL_W - 4.0))
+                                    .max_h(px(28.0))
                                     .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .when(is_sel, |d| d.bg(selection_bg(scheme, focused)))
-                                    .child(data_label(
-                                        &item.label,
-                                        scheme,
-                                        if is_sel {
-                                            selection_text(scheme, focused)
-                                        } else {
-                                            scheme.window_text
-                                        },
-                                        disabled,
+                                    .flex()
+                                    .justify_center()
+                                    .text_center()
+                                    .when(is_sel, |d| d.bg(selection_bg(scheme, selection_shown)))
+                                    .child(div().flex().flex_col().items_center().children(
+                                        wrap_icon_label(&item.label).into_iter().map(|line| {
+                                            data_label(
+                                                &line,
+                                                scheme,
+                                                if is_sel {
+                                                    selection_text(scheme, selection_shown)
+                                                } else {
+                                                    scheme.window_text
+                                                },
+                                                disabled,
+                                            )
+                                            .into_any_element()
+                                        }),
                                     ))
                                     .when(is_sel && focused, |d| {
                                         d.child(focus_rect_overlay(0.0, scheme.highlight_text))
@@ -1580,12 +1852,14 @@ impl RenderOnce for ListView {
                                         .px(px(2.0))
                                         .overflow_hidden()
                                         .whitespace_nowrap()
-                                        .when(is_sel, |d| d.bg(selection_bg(scheme, focused)))
+                                        .when(is_sel, |d| {
+                                            d.bg(selection_bg(scheme, selection_shown))
+                                        })
                                         .child(data_label(
                                             &item.label,
                                             scheme,
                                             if is_sel {
-                                                selection_text(scheme, focused)
+                                                selection_text(scheme, selection_shown)
                                             } else {
                                                 scheme.window_text
                                             },
@@ -1630,6 +1904,14 @@ impl RenderOnce for ListView {
         let bounds_state = state.clone();
         let bounds_entity = entity.clone();
         let on_sort = self.on_sort;
+        let vscroll_active =
+            max_scroll > 0 && matches!(mode, ListViewMode::Details | ListViewMode::Icon);
+        let hscroll_active = (max_scroll > 0
+            && matches!(mode, ListViewMode::SmallIcon | ListViewMode::List))
+            || (mode == ListViewMode::Details && max_hscroll > 0.0);
+        let show_vscroll = vscroll_active || always_scrollbars;
+        let show_hscroll = hscroll_active && (always_scrollbars || mode != ListViewMode::Details)
+            || always_scrollbars;
 
         base_font(scheme)
             .id(self.id.clone())
@@ -1757,18 +2039,36 @@ impl RenderOnce for ListView {
                     div()
                         .flex()
                         .flex_row()
+                        .overflow_hidden()
+                        .bg(scheme.control)
                         .child(
-                            HeaderControl::new((self.id.clone(), "header"), scheme)
-                                .columns(columns)
-                                .disabled(disabled)
-                                .on_sort(move |col, window, cx| {
-                                    if let Some(f) = &on_sort {
-                                        f(col, window, cx);
-                                    }
-                                }),
+                            div()
+                                .relative()
+                                .flex_1()
+                                .overflow_hidden()
+                                .child(
+                                    div().absolute().top_0().left(px(-details_hscroll)).child(
+                                        HeaderControl::new((self.id.clone(), "header"), scheme)
+                                            .columns(columns)
+                                            .alignments(alignments.clone())
+                                            .sort(sort_prop)
+                                            .disabled(disabled)
+                                            .on_sort(move |col, window, cx| {
+                                                if let Some(f) = &on_sort {
+                                                    f(col, window, cx);
+                                                }
+                                            }),
+                                    ),
+                                )
+                                .child(div().h(px(metrics::HEADER_HEIGHT))),
                         )
-                        .when(max_scroll > 0, |d| {
-                            d.child(div().w(px(metrics::SCROLLBAR_SIZE)).flex_none())
+                        .when(show_vscroll, |d| {
+                            d.child(
+                                div()
+                                    .w(px(metrics::SCROLLBAR_SIZE))
+                                    .flex_none()
+                                    .bg(scheme.control),
+                            )
                         }),
                 )
             })
@@ -1807,42 +2107,82 @@ impl RenderOnce for ListView {
                                 .size_full(),
                             ),
                     )
-                    .when(
-                        max_scroll > 0
-                            && matches!(mode, ListViewMode::Details | ListViewMode::Icon),
-                        |d| {
-                            d.child(
-                                ScrollBar::new((self.id.clone(), "scroll"), scheme)
-                                    .vertical(true)
-                                    .value(scroll as f32 / max_scroll as f32)
-                                    .thumb_fraction(units_visible as f32 / units.max(1) as f32)
+                    .when(show_vscroll, |d| {
+                        d.child(
+                            ScrollBar::new((self.id.clone(), "scroll"), scheme)
+                                .vertical(true)
+                                .disabled(!vscroll_active)
+                                .value(if vscroll_active && max_scroll > 0 {
+                                    scroll as f32 / max_scroll as f32
+                                } else {
+                                    0.0
+                                })
+                                .thumb_fraction(units_visible as f32 / units.max(1) as f32)
+                                .on_change(move |value, _, cx| {
+                                    let mut s = scroll_handler_state.borrow_mut();
+                                    s.scroll = (value * max_scroll as f32).round() as usize;
+                                    drop(s);
+                                    notify(&scroll_handler_entity, cx);
+                                }),
+                        )
+                    }),
+            )
+            .when(show_hscroll, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_none()
+                        .child(
+                            div().flex_1().child(
+                                ScrollBar::new((self.id.clone(), "hscroll"), scheme)
+                                    .vertical(false)
+                                    .disabled(!hscroll_active)
+                                    .value(if !hscroll_active {
+                                        0.0
+                                    } else if mode == ListViewMode::Details {
+                                        if max_hscroll > 0.0 {
+                                            details_hscroll / max_hscroll
+                                        } else {
+                                            0.0
+                                        }
+                                    } else if max_scroll > 0 {
+                                        scroll as f32 / max_scroll as f32
+                                    } else {
+                                        0.0
+                                    })
+                                    .thumb_fraction(if mode == ListViewMode::Details {
+                                        if columns_w > 0.0 {
+                                            (viewport_w / columns_w).clamp(0.05, 1.0)
+                                        } else {
+                                            1.0
+                                        }
+                                    } else {
+                                        units_visible as f32 / units.max(1) as f32
+                                    })
                                     .on_change(move |value, _, cx| {
-                                        let mut s = scroll_handler_state.borrow_mut();
-                                        s.scroll = (value * max_scroll as f32).round() as usize;
+                                        let mut s = hscroll_state.borrow_mut();
+                                        if mode == ListViewMode::Details {
+                                            s.hscroll = value * max_hscroll;
+                                        } else {
+                                            s.scroll = (value * max_scroll as f32).round() as usize;
+                                        }
                                         drop(s);
-                                        notify(&scroll_handler_entity, cx);
+                                        notify(&hscroll_entity, cx);
                                     }),
+                            ),
+                        )
+                        .when(show_vscroll, |d| {
+                            d.child(
+                                div()
+                                    .w(px(metrics::SCROLLBAR_SIZE))
+                                    .h(px(metrics::SCROLLBAR_SIZE))
+                                    .flex_none()
+                                    .bg(scheme.control),
                             )
-                        },
-                    ),
-            )
-            .when(
-                max_scroll > 0 && matches!(mode, ListViewMode::SmallIcon | ListViewMode::List),
-                |d| {
-                    d.child(
-                        ScrollBar::new((self.id.clone(), "hscroll"), scheme)
-                            .vertical(false)
-                            .value(scroll as f32 / max_scroll as f32)
-                            .thumb_fraction(units_visible as f32 / units.max(1) as f32)
-                            .on_change(move |value, _, cx| {
-                                let mut s = hscroll_state.borrow_mut();
-                                s.scroll = (value * max_scroll as f32).round() as usize;
-                                drop(s);
-                                notify(&hscroll_entity, cx);
-                            }),
-                    )
-                },
-            )
+                        }),
+                )
+            })
             .child(bevel_overlay(BevelStyle::Sunken, scheme))
     }
 }
@@ -2484,6 +2824,7 @@ struct RebarBandState {
 pub struct RebarBand {
     id: ElementId,
     scheme: Scheme,
+    height: f32,
     on_drag: Option<crate::common::ChangeHandler>,
     on_drop: Option<crate::common::ChangeHandler>,
     children: Vec<AnyElement>,
@@ -2494,10 +2835,17 @@ impl RebarBand {
         Self {
             id: id.into(),
             scheme,
+            height: metrics::REBAR_BAND_HEIGHT,
             on_drag: None,
             on_drop: None,
             children: Vec::new(),
         }
+    }
+    /// Band height (menu band 26 with emblem, toolbar band 48,
+    /// address band 26 in Explorer).
+    pub fn height(mut self, height: f32) -> Self {
+        self.height = height;
+        self
     }
     pub fn on_drag(mut self, f: impl Fn(f32, &mut Window, &mut App) + 'static) -> Self {
         self.on_drag = Some(Rc::new(f));
@@ -2572,7 +2920,7 @@ impl RenderOnce for RebarBand {
             .id(self.id.clone())
             .relative()
             .when(dragging, |d| d.top(px(dy)))
-            .h(px(metrics::REBAR_BAND_HEIGHT))
+            .h(px(self.height))
             .bg(scheme.control)
             .flex()
             .flex_row()
@@ -2584,7 +2932,7 @@ impl RenderOnce for RebarBand {
                     .id((self.id.clone(), "grip"))
                     .relative()
                     .w(px(metrics::REBAR_GRIP_WIDTH))
-                    .h(px(metrics::REBAR_BAND_HEIGHT - 6.0))
+                    .h(px(self.height - 6.0))
                     .ml(px(2.0))
                     .mr(px(2.0))
                     .flex_none()

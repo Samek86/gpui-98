@@ -15,8 +15,9 @@ use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
 
 use crate::bevel::{BevelStyle, bevel_overlay, focus_rect_overlay, focus_rect_overlay_margins};
 use crate::label::Label;
+use crate::menu::{MenuItem, MenuPopup};
 use crate::metrics;
-use crate::theme::{Scheme, classic_font};
+use crate::theme::{Rgb, Scheme, classic_font};
 
 type MultiSelectHandler = Rc<dyn Fn(Vec<usize>, &mut Window, &mut App)>;
 pub type ClickHandler = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -530,6 +531,10 @@ pub enum Triangle {
 }
 
 pub fn triangle(kind: Triangle, scheme: Scheme) -> AnyElement {
+    triangle_colored(kind, scheme.control_text)
+}
+
+pub fn triangle_colored(kind: Triangle, color: Rgb) -> AnyElement {
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
@@ -571,7 +576,7 @@ pub fn triangle(kind: Triangle, scheme: Scheme) -> AnyElement {
             for (dx, dy, w) in rows {
                 window.paint_quad(fill(
                     Bounds::new(point(cx + px(*dx), cy + px(*dy)), size(px(*w), px(1.0))),
-                    scheme.control_text,
+                    color,
                 ));
             }
         },
@@ -1452,7 +1457,7 @@ impl RenderOnce for ProgressBar {
 #[derive(IntoElement)]
 pub struct StatusBar {
     scheme: Scheme,
-    panels: Vec<(String, Option<f32>)>,
+    panels: Vec<(String, Option<f32>, Option<crate::icon::IconKind>)>,
     size_grip: bool,
 }
 
@@ -1469,7 +1474,18 @@ impl StatusBar {
         self
     }
     pub fn panel(mut self, text: impl Into<String>, width: Option<f32>) -> Self {
-        self.panels.push((text.into(), width));
+        self.panels.push((text.into(), width, None));
+        self
+    }
+    /// Panel with a 16px icon before the text (Explorer's zone panel:
+    /// computer icon + マイ コンピュータ).
+    pub fn panel_icon(
+        mut self,
+        text: impl Into<String>,
+        width: Option<f32>,
+        icon: crate::icon::IconKind,
+    ) -> Self {
+        self.panels.push((text.into(), width, Some(icon)));
         self
     }
 }
@@ -1483,16 +1499,20 @@ impl RenderOnce for StatusBar {
             .flex()
             .flex_row()
             .gap(px(metrics::STATUS_PANEL_GAP))
-            .children(self.panels.into_iter().map(|(text, width)| {
+            .children(self.panels.into_iter().map(|(text, width, icon)| {
                 div()
                     .relative()
                     .h(px(metrics::STATUS_PANEL_HEIGHT))
                     .px(px(metrics::STATUS_PANEL_PADDING_X))
                     .flex()
                     .items_center()
+                    .gap(px(4.0))
                     .overflow_hidden()
                     .when_some(width, |d, w| d.w(px(w)))
                     .when(width.is_none(), |d| d.flex_1())
+                    .when_some(icon, |d, kind| {
+                        d.child(crate::icon::icon(kind, 16.0, scheme, false))
+                    })
                     .child(Label::new(text, scheme))
                     .child(bevel_overlay(BevelStyle::Etched, scheme))
                     .into_any_element()
@@ -1538,6 +1558,7 @@ impl RenderOnce for StatusBar {
 #[derive(IntoElement)]
 pub struct ToolBar {
     scheme: Scheme,
+    etched_line: bool,
     children: Vec<AnyElement>,
 }
 
@@ -1545,8 +1566,15 @@ impl ToolBar {
     pub fn new(scheme: Scheme) -> Self {
         Self {
             scheme,
+            etched_line: true,
             children: Vec::new(),
         }
+    }
+    /// Etched line under the toolbar (off when a RebarBand already
+    /// draws it).
+    pub fn etched_line(mut self, etched: bool) -> Self {
+        self.etched_line = etched;
+        self
     }
 }
 
@@ -1562,18 +1590,79 @@ impl RenderOnce for ToolBar {
         base_font(scheme)
             .relative()
             .bg(scheme.control)
-            .p(px(metrics::TOOLBAR_PADDING))
+            .px(px(2.0))
+            .py(px(1.0))
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(1.0))
             .children(self.children)
+            .when(self.etched_line, |d| {
+                d.child(
+                    // Etched line under the band (rebar style).
+                    canvas(
+                        |_, _, _| {},
+                        move |bounds, _, window, _| {
+                            let y = bounds.origin.y + bounds.size.height - px(2.0);
+                            window.paint_quad(fill(
+                                Bounds::new(
+                                    point(bounds.origin.x, y),
+                                    size(bounds.size.width, px(1.0)),
+                                ),
+                                scheme.control_dark,
+                            ));
+                            window.paint_quad(fill(
+                                Bounds::new(
+                                    point(bounds.origin.x, y + px(1.0)),
+                                    size(bounds.size.width, px(1.0)),
+                                ),
+                                scheme.control_light_light,
+                            ));
+                        },
+                    )
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .w_full()
+                    .h(px(2.0)),
+                )
+            })
+    }
+}
+
+/// Vertical etched separator between toolbar button groups
+/// (after 上へ, after 貼り付け, after 元に戻す in Explorer).
+#[derive(IntoElement)]
+pub struct ToolSeparator {
+    scheme: Scheme,
+}
+
+impl ToolSeparator {
+    pub fn new(scheme: Scheme) -> Self {
+        Self { scheme }
+    }
+}
+
+impl RenderOnce for ToolSeparator {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let scheme = self.scheme;
+        div()
+            .relative()
+            .w(px(7.0))
+            .self_stretch()
+            .flex_none()
             .child(
                 canvas(
                     |_, _, _| {},
                     move |bounds, _, window, _| {
+                        let x = bounds.origin.x + px(3.0);
+                        let y = bounds.origin.y + px(2.0);
+                        let h = bounds.size.height - px(4.0);
                         window.paint_quad(fill(
-                            Bounds::new(bounds.origin, size(bounds.size.width, px(1.0))),
+                            Bounds::new(point(x, y), size(px(1.0), h)),
+                            scheme.control_dark,
+                        ));
+                        window.paint_quad(fill(
+                            Bounds::new(point(x + px(1.0), y), size(px(1.0), h)),
                             scheme.control_light_light,
                         ));
                     },
@@ -1581,8 +1670,7 @@ impl RenderOnce for ToolBar {
                 .absolute()
                 .top_0()
                 .left_0()
-                .w_full()
-                .h(px(1.0)),
+                .size_full(),
             )
     }
 }
@@ -1605,6 +1693,8 @@ pub struct ToolButton {
     icon: Option<crate::icon::IconKind>,
     layout: ToolTextLayout,
     large_icon: bool,
+    width: Option<f32>,
+    dropdown: Option<(Vec<MenuItem>, SelectHandler)>,
 }
 
 impl ToolButton {
@@ -1619,6 +1709,8 @@ impl ToolButton {
             icon: None,
             layout: ToolTextLayout::Right,
             large_icon: false,
+            width: None,
+            dropdown: None,
         }
     }
     pub fn icon(mut self, kind: crate::icon::IconKind) -> Self {
@@ -1645,6 +1737,22 @@ impl ToolButton {
         self.on_click = Some(Rc::new(f));
         self
     }
+    /// Fixed button width (Explorer's large buttons are ~48-64 wide
+    /// regardless of label).
+    pub fn width(mut self, width: f32) -> Self {
+        self.width = Some(width);
+        self
+    }
+    /// Small ▾ zone on the right edge opening a menu (戻る/進む history,
+    /// 表示 modes). The main area still fires `on_click`.
+    pub fn dropdown_menu(
+        mut self,
+        items: Vec<MenuItem>,
+        f: impl Fn(usize, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.dropdown = Some((items, Rc::new(f)));
+        self
+    }
 }
 
 impl RenderOnce for ToolButton {
@@ -1652,8 +1760,10 @@ impl RenderOnce for ToolButton {
         let scheme = self.scheme;
         let hover_state = bool_state(&self.id, "hover", window, cx);
         let pressed_state = bool_state(&self.id, "pressed", window, cx);
+        let menu_open_state = bool_state(&self.id, "menu-open", window, cx);
         let hovered = *hover_state.read(cx);
-        let pressed = (*pressed_state.read(cx) || self.toggled) && !self.disabled;
+        let menu_open = *menu_open_state.read(cx);
+        let pressed = (*pressed_state.read(cx) || self.toggled || menu_open) && !self.disabled;
         let on_click = self.on_click;
         let disabled = self.disabled;
         let hover_set = hover_state.clone();
@@ -1666,17 +1776,28 @@ impl RenderOnce for ToolButton {
         } else {
             metrics::TOOLBAR_ICON_SMALL
         };
+        // Large icon + label below = Explorer's 42px button.
         let height = match layout {
+            ToolTextLayout::Below if self.large_icon => 42.0,
             ToolTextLayout::Below => icon_size + 16.0,
             _ => metrics::TOOLBAR_BUTTON_HEIGHT.max(icon_size + 6.0),
         };
-        base_font(scheme)
-            .id(self.id)
+        let has_dropdown = self.dropdown.is_some();
+        // Split layout: main area + 12px arrow zone beside it, one
+        // bevel around both (overlay arrows do not hit-test over
+        // the button in GPUI).
+        let main_width = self.width.map(|w| if has_dropdown { w - 12.0 } else { w });
+        let button = base_font(scheme)
+            .id(self.id.clone())
             .relative()
             .h(px(height))
-            .px(px(metrics::TOOLBAR_BUTTON_PADDING_X))
+            .when_some(main_width, |d, w| d.w(px(w)).flex_none())
+            .when(main_width.is_none(), |d| {
+                d.px(px(metrics::TOOLBAR_BUTTON_PADDING_X))
+            })
             .bg(scheme.control)
             .flex()
+            .flex_row()
             .items_center()
             .justify_center()
             .when(!disabled, |d| {
@@ -1699,7 +1820,11 @@ impl RenderOnce for ToolButton {
                     .when(layout == ToolTextLayout::Below, |d| d.flex_col())
                     .when(layout != ToolTextLayout::Below, |d| d.flex_row())
                     .items_center()
-                    .gap(px(3.0))
+                    .gap(px(if layout == ToolTextLayout::Below {
+                        2.0
+                    } else {
+                        3.0
+                    }))
                     .when(pressed, |d| {
                         d.pl(px(metrics::PRESSED_OFFSET))
                             .pt(px(metrics::PRESSED_OFFSET))
@@ -1711,12 +1836,72 @@ impl RenderOnce for ToolButton {
                         d.child(Label::new(self.label.clone(), scheme).disabled(disabled))
                     }),
             )
-            .when(pressed, |d| {
+            .when(pressed && !has_dropdown, |d| {
                 d.child(bevel_overlay(BevelStyle::ThinPressed, scheme))
             })
-            .when(hovered && !pressed && !disabled, |d| {
+            .when(hovered && !pressed && !disabled && !has_dropdown, |d| {
                 d.child(bevel_overlay(BevelStyle::ThinRaised, scheme))
-            })
+            });
+        match self.dropdown {
+            None => button.into_any_element(),
+            Some((items, handler)) => {
+                let open_set = menu_open_state.clone();
+                let arrow_hover = hover_state.clone();
+                let arrow = div()
+                    .id((self.id.clone(), "dropdown-arrow"))
+                    .relative()
+                    .w(px(12.0))
+                    .h(px(height))
+                    .flex_none()
+                    .bg(scheme.control)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(!disabled, |d| {
+                        d.on_hover(move |hovered, _, cx| set_bool(&arrow_hover, *hovered, cx))
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                let now = !*open_set.read(cx);
+                                set_bool(&open_set, now, cx);
+                                cx.stop_propagation();
+                            })
+                    })
+                    .child(
+                        div()
+                            .relative()
+                            .w(px(9.0))
+                            .h(px(9.0))
+                            .child(triangle(Triangle::Down, scheme)),
+                    );
+                let close_set = menu_open_state.clone();
+                let select_set = menu_open_state.clone();
+                div()
+                    .relative()
+                    .flex()
+                    .flex_row()
+                    .flex_none()
+                    .child(button)
+                    .child(
+                        MenuPopup::new((self.id.clone(), "dropdown"), scheme)
+                            .items(items)
+                            .open(menu_open && !disabled)
+                            .on_open_change(move |open, _, cx| set_bool(&close_set, open, cx))
+                            .on_select(move |id, window, cx| {
+                                set_bool(&select_set, false, cx);
+                                if let Ok(index) = id.parse::<usize>() {
+                                    handler(index, window, cx);
+                                }
+                            })
+                            .child(arrow),
+                    )
+                    .when(pressed, |d| {
+                        d.child(bevel_overlay(BevelStyle::ThinPressed, scheme))
+                    })
+                    .when(hovered && !pressed && !disabled, |d| {
+                        d.child(bevel_overlay(BevelStyle::ThinRaised, scheme))
+                    })
+                    .into_any_element()
+            }
+        }
     }
 }
 
@@ -1729,6 +1914,7 @@ pub struct ScrollBar {
     vertical: bool,
     value: f32,
     thumb_fraction: f32,
+    disabled: bool,
     on_change: Option<ChangeHandler>,
 }
 
@@ -1740,6 +1926,7 @@ impl ScrollBar {
             vertical: true,
             value: 0.0,
             thumb_fraction: 0.3,
+            disabled: false,
             on_change: None,
         }
     }
@@ -1759,14 +1946,26 @@ impl ScrollBar {
         self.on_change = Some(Rc::new(f));
         self
     }
+    /// Always-present but inert (Explorer panes keep both scrollbars;
+    /// arrows emboss and the thumb fills the track when nothing
+    /// overflows).
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
 }
 
 impl RenderOnce for ScrollBar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scheme = self.scheme;
         let vertical = self.vertical;
-        let value = self.value;
-        let fraction = self.thumb_fraction;
+        let value = if self.disabled { 0.0 } else { self.value };
+        let fraction = if self.disabled {
+            1.0
+        } else {
+            self.thumb_fraction
+        };
+        let disabled = self.disabled;
         // Track bounds captured during prepaint for drag math.
         let bounds_state =
             window.use_keyed_state((self.id.clone(), "bounds"), cx, |_, _| Bounds::default());
@@ -1787,7 +1986,24 @@ impl RenderOnce for ScrollBar {
                         f((value + delta).clamp(0.0, 1.0), window, cx);
                     }
                 })
-                .child(triangle(kind, scheme))
+                .when(disabled, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .top(px(1.0))
+                            .left(px(1.0))
+                            .size_full()
+                            .child(triangle_colored(kind, scheme.control_light_light)),
+                    )
+                })
+                .child(triangle_colored(
+                    kind,
+                    if disabled {
+                        scheme.gray_text
+                    } else {
+                        scheme.control_text
+                    },
+                ))
                 .child(bevel_overlay(BevelStyle::AltRaised, scheme))
         };
 

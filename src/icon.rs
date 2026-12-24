@@ -51,29 +51,59 @@ pub enum IconKind {
     Delete,
     Properties,
     Views,
+    Undo,
+    Desktop,
+    Explorer,
+    Floppy,
+    Go,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PaintMode {
+    Normal,
+    /// Disabled toolbar look: gray shades (emboss shadow drawn first).
+    Gray,
+    /// All-white silhouette for the emboss offset pass.
+    Silhouette,
 }
 
 struct Painter {
     ox: f32,
     oy: f32,
     unit: f32,
-    gray: bool,
+    mode: PaintMode,
 }
 
 impl Painter {
     fn c(&self, color: Rgb) -> Rgb {
-        if !self.gray {
-            return color;
+        match self.mode {
+            PaintMode::Normal => color,
+            PaintMode::Silhouette => WHITE,
+            PaintMode::Gray => {
+                // Collapse to the two grays the original disabled
+                // icons use: dark parts stay mid-gray, light parts
+                // merge into the face so only the shape reads.
+                let v = (color.r() as u32 * 3 + color.g() as u32 * 6 + color.b() as u32) / 10;
+                if v < 160 {
+                    Rgb(0x808080)
+                } else {
+                    Rgb(0xc0c0c0)
+                }
+            }
         }
-        let v = (color.r() as u32 * 3 + color.g() as u32 * 6 + color.b() as u32) / 10;
-        Rgb((v << 16) | (v << 8) | v)
     }
     fn rect(&self, w: &mut gpui_kit::Window, x: f32, y: f32, rw: f32, rh: f32, color: Rgb) {
+        // Snap edges to whole pixels: at 24px (unit 1.5) fractional
+        // quads would antialias into a blur the original never had.
+        let x0 = (self.ox + x * self.unit).round();
+        let y0 = (self.oy + y * self.unit).round();
+        let x1 = (self.ox + (x + rw) * self.unit).round();
+        let y1 = (self.oy + (y + rh) * self.unit).round();
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
         w.paint_quad(fill(
-            Bounds::new(
-                point(px(self.ox + x * self.unit), px(self.oy + y * self.unit)),
-                size(px(rw * self.unit), px(rh * self.unit)),
-            ),
+            Bounds::new(point(px(x0), px(y0)), size(px(x1 - x0), px(y1 - y0))),
             self.c(color),
         ));
     }
@@ -98,7 +128,8 @@ const WHITE: Rgb = Rgb(0xffffff);
 const NAVY: Rgb = Rgb(0x000080);
 const BLUE: Rgb = Rgb(0x1084d0);
 const TEAL: Rgb = Rgb(0x008080);
-const YELLOW: Rgb = Rgb(0xffe080);
+const YELLOW: Rgb = Rgb(0xffd860);
+const YELLOW_L: Rgb = Rgb(0xfff0b0);
 const YELLOW_D: Rgb = Rgb(0xd8a820);
 const RED: Rgb = Rgb(0xc00000);
 const GREEN: Rgb = Rgb(0x008000);
@@ -110,11 +141,14 @@ const BROWN: Rgb = Rgb(0x804000);
 fn draw(kind: IconKind, p: &Painter, w: &mut gpui_kit::Window, scheme: Scheme) {
     match kind {
         IconKind::Folder | IconKind::FolderOpen => {
-            p.rect(w, 1.0, 4.0, 6.0, 2.0, YELLOW_D);
-            p.frame(w, 1.0, 3.0, 7.0, 3.0, BLACK);
+            // Back panel + tab.
+            p.rect(w, 1.0, 3.0, 6.0, 3.0, YELLOW_D);
+            p.frame(w, 1.0, 3.0, 6.0, 3.0, BLACK);
+            p.rect(w, 1.0, 5.0, 14.0, 3.0, YELLOW_D);
+            p.frame(w, 1.0, 5.0, 14.0, 3.0, BLACK);
             if kind == IconKind::FolderOpen {
                 p.rect(w, 2.0, 6.0, 12.0, 2.0, WHITE);
-                p.frame(w, 1.0, 6.0, 14.0, 3.0, BLACK);
+                // Front flap leaning toward the viewer.
                 for i in 0..5 {
                     p.rect(
                         w,
@@ -126,10 +160,12 @@ fn draw(kind: IconKind, p: &Painter, w: &mut gpui_kit::Window, scheme: Scheme) {
                     );
                 }
                 p.frame(w, 1.0, 9.0, 14.0, 5.0, BLACK);
+                p.rect(w, 2.0, 10.0, 12.0, 1.0, YELLOW_L);
             } else {
-                p.rect(w, 1.0, 6.0, 14.0, 8.0, YELLOW);
-                p.frame(w, 1.0, 6.0, 14.0, 8.0, BLACK);
-                p.rect(w, 2.0, 7.0, 12.0, 1.0, WHITE);
+                // Front face with a light top edge.
+                p.rect(w, 1.0, 7.0, 14.0, 7.0, YELLOW);
+                p.frame(w, 1.0, 7.0, 14.0, 7.0, BLACK);
+                p.rect(w, 2.0, 8.0, 12.0, 1.0, YELLOW_L);
             }
         }
         IconKind::File | IconKind::Document => {
@@ -144,25 +180,59 @@ fn draw(kind: IconKind, p: &Painter, w: &mut gpui_kit::Window, scheme: Scheme) {
                 p.rect(w, 5.0, 3.0, 3.0, 1.0, RED);
             }
         }
-        IconKind::Computer => {
-            p.rect(w, 2.0, 2.0, 12.0, 9.0, LGRAY);
-            p.frame(w, 2.0, 2.0, 12.0, 9.0, BLACK);
-            p.rect(w, 3.0, 3.0, 10.0, 7.0, TEAL);
-            p.rect(w, 4.0, 4.0, 4.0, 1.0, WHITE);
+        IconKind::Computer | IconKind::Desktop => {
+            // Monitor on a stand; Desktop adds a desk line + pencil cup
+            // is too fussy at 16px, so Desktop gets a teal screen with
+            // a small folder, Computer a plain teal screen.
+            p.rect(w, 2.0, 1.0, 12.0, 10.0, LGRAY);
+            p.frame(w, 2.0, 1.0, 12.0, 10.0, BLACK);
+            p.rect(w, 3.0, 2.0, 10.0, 7.0, TEAL);
+            p.rect(w, 4.0, 3.0, 4.0, 1.0, WHITE);
+            if kind == IconKind::Desktop {
+                p.rect(w, 8.0, 5.0, 4.0, 3.0, YELLOW);
+                p.frame(w, 8.0, 5.0, 4.0, 3.0, BLACK);
+            }
             p.rect(w, 6.0, 11.0, 4.0, 2.0, LGRAY);
             p.frame(w, 6.0, 11.0, 4.0, 2.0, BLACK);
             p.rect(w, 3.0, 13.0, 10.0, 2.0, LGRAY);
             p.frame(w, 3.0, 13.0, 10.0, 2.0, BLACK);
         }
         IconKind::Drive | IconKind::Disk => {
+            // Hard-disk unit: wide case, slot, green LED.
             p.rect(w, 1.0, 5.0, 14.0, 7.0, LGRAY);
             p.frame(w, 1.0, 5.0, 14.0, 7.0, BLACK);
-            p.rect(w, 3.0, 7.0, 8.0, 2.0, GRAY);
+            p.rect(w, 2.0, 6.0, 12.0, 1.0, WHITE);
+            p.rect(w, 3.0, 8.0, 7.0, 2.0, GRAY);
+            p.frame(w, 3.0, 8.0, 7.0, 2.0, BLACK);
             p.rect(w, 12.0, 9.0, 2.0, 1.0, GREEN);
             if kind == IconKind::Disk {
                 p.rect(w, 4.0, 1.0, 8.0, 4.0, NAVY);
                 p.frame(w, 4.0, 1.0, 8.0, 4.0, BLACK);
                 p.rect(w, 6.0, 2.0, 4.0, 2.0, WHITE);
+            }
+        }
+        IconKind::Floppy => {
+            p.rect(w, 2.0, 1.0, 12.0, 14.0, NAVY);
+            p.frame(w, 2.0, 1.0, 12.0, 14.0, BLACK);
+            p.rect(w, 5.0, 1.0, 6.0, 5.0, LGRAY);
+            p.frame(w, 5.0, 1.0, 6.0, 5.0, BLACK);
+            p.rect(w, 8.0, 2.0, 2.0, 3.0, BLACK);
+            p.rect(w, 4.0, 9.0, 8.0, 5.0, WHITE);
+            p.frame(w, 4.0, 9.0, 8.0, 5.0, BLACK);
+            p.rect(w, 5.0, 11.0, 6.0, 1.0, BLUE);
+        }
+        IconKind::Explorer => {
+            // Folder with a magnifier over its lower right.
+            p.rect(w, 0.0, 3.0, 6.0, 3.0, YELLOW_D);
+            p.frame(w, 0.0, 3.0, 6.0, 3.0, BLACK);
+            p.rect(w, 0.0, 5.0, 13.0, 9.0, YELLOW);
+            p.frame(w, 0.0, 5.0, 13.0, 9.0, BLACK);
+            p.rect(w, 1.0, 6.0, 11.0, 1.0, YELLOW_L);
+            p.disc(w, 10.0, 10.0, 4.0, BLACK);
+            p.disc(w, 10.0, 10.0, 3.0, Rgb(0xbfe8ff));
+            p.rect(w, 9.0, 8.0, 2.0, 1.0, WHITE);
+            for i in 0..3 {
+                p.rect(w, 13.0 + i as f32, 13.0 + i as f32, 2.0, 2.0, BROWN);
             }
         }
         IconKind::Trash => {
@@ -383,36 +453,73 @@ fn draw(kind: IconKind, p: &Painter, w: &mut gpui_kit::Window, scheme: Scheme) {
             p.rect(w, 3.0, 3.0, 10.0, 10.0, RED);
             p.frame(w, 3.0, 3.0, 10.0, 10.0, BLACK);
         }
-        IconKind::Back | IconKind::Forward | IconKind::Up => {
-            // Chunky green navigation arrow (IE4 toolbar style).
-            for i in 0..7 {
-                let inset = (i as f32 - 3.0).abs();
-                match kind {
-                    IconKind::Back => p.rect(
-                        w,
-                        2.0 + inset,
-                        3.0 + i as f32 * 1.4,
-                        6.0 - inset,
-                        1.4,
-                        GREEN,
-                    ),
-                    IconKind::Forward => {
-                        p.rect(w, 8.0, 3.0 + i as f32 * 1.4, 6.0 - inset, 1.4, GREEN)
-                    }
-                    _ => p.rect(
-                        w,
-                        5.0 + inset * 0.7,
-                        2.0 + i as f32,
-                        6.0 - inset * 1.4,
-                        1.0,
-                        GREEN,
-                    ),
-                }
+        IconKind::Back | IconKind::Forward | IconKind::Go => {
+            // Chunky arrow: IE4 toolbar arrows are dark gray, not
+            // green (Go keeps the green of the address-bar button).
+            let color = if kind == IconKind::Go {
+                GREEN
+            } else {
+                Rgb(0x404040)
+            };
+            let flip = kind != IconKind::Back;
+            // Head: stacked rows widening then narrowing.
+            for i in 0..9 {
+                let inset = (i as f32 - 4.0).abs();
+                let (x, rw) = if flip {
+                    (6.0, 8.0 - inset * 1.6)
+                } else {
+                    (2.0 + inset * 1.6, 8.0 - inset * 1.6)
+                };
+                p.rect(w, x, 3.0 + i as f32, rw, 1.0, color);
             }
-            match kind {
-                IconKind::Back => p.rect(w, 8.0, 6.0, 6.0, 4.0, GREEN),
-                IconKind::Forward => p.rect(w, 2.0, 6.0, 6.0, 4.0, GREEN),
-                _ => p.rect(w, 6.0, 9.0, 4.0, 5.0, GREEN),
+            // Shaft.
+            if flip {
+                p.rect(w, 2.0, 6.0, 6.0, 4.0, color);
+            } else {
+                p.rect(w, 8.0, 6.0, 6.0, 4.0, color);
+            }
+        }
+        IconKind::Up => {
+            // Folder with a green up arrow on its face.
+            p.rect(w, 1.0, 4.0, 6.0, 3.0, YELLOW_D);
+            p.frame(w, 1.0, 4.0, 6.0, 3.0, BLACK);
+            p.rect(w, 1.0, 6.0, 14.0, 8.0, YELLOW);
+            p.frame(w, 1.0, 6.0, 14.0, 8.0, BLACK);
+            for i in 0..4 {
+                let inset = i as f32;
+                p.rect(
+                    w,
+                    5.0 + inset,
+                    7.0 + i as f32,
+                    6.0 - inset * 2.0,
+                    1.0,
+                    GREEN,
+                );
+            }
+            p.rect(w, 7.0, 11.0, 2.0, 2.0, GREEN);
+        }
+        IconKind::Undo => {
+            // Curved arrow sweeping back to the left.
+            let color = Rgb(0x404040);
+            for (x, y, rw) in [
+                (5.0, 3.0, 6.0),
+                (4.0, 4.0, 8.0),
+                (3.0, 5.0, 3.0),
+                (10.0, 5.0, 3.0),
+                (3.0, 6.0, 2.0),
+                (11.0, 6.0, 2.0),
+                (3.0, 7.0, 2.0),
+                (11.0, 7.0, 2.0),
+                (2.0, 8.0, 4.0),
+                (11.0, 8.0, 2.0),
+                (3.0, 9.0, 3.0),
+            ] {
+                p.rect(w, x, y, rw, 1.0, color);
+            }
+            // Arrow head at lower left.
+            for i in 0..4 {
+                p.rect(w, 2.0 + i as f32, 8.0 + i as f32, 2.0, 1.0, color);
+                p.rect(w, 2.0, 8.0 + i as f32, 2.0, 1.0, color);
             }
         }
         IconKind::Cut => {
@@ -442,8 +549,8 @@ fn draw(kind: IconKind, p: &Painter, w: &mut gpui_kit::Window, scheme: Scheme) {
         }
         IconKind::Delete => {
             for i in 0..10 {
-                p.rect(w, 3.0 + i as f32, 3.0 + i as f32, 2.0, 1.0, RED);
-                p.rect(w, 12.0 - i as f32, 3.0 + i as f32, 2.0, 1.0, RED);
+                p.rect(w, 3.0 + i as f32, 3.0 + i as f32, 2.0, 1.0, Rgb(0x404040));
+                p.rect(w, 11.0 - i as f32, 3.0 + i as f32, 2.0, 1.0, Rgb(0x404040));
             }
         }
         IconKind::Properties => {
@@ -455,10 +562,15 @@ fn draw(kind: IconKind, p: &Painter, w: &mut gpui_kit::Window, scheme: Scheme) {
             }
         }
         IconKind::Views => {
-            for (x, y) in [(2.0, 2.0), (9.0, 2.0), (2.0, 9.0), (9.0, 9.0)] {
-                p.rect(w, x, y, 5.0, 5.0, WHITE);
-                p.frame(w, x, y, 5.0, 5.0, BLACK);
-                p.rect(w, x + 1.0, y + 1.0, 3.0, 1.0, BLUE);
+            // Details list: header bar + icon/text rows.
+            p.rect(w, 2.0, 2.0, 12.0, 12.0, WHITE);
+            p.frame(w, 2.0, 2.0, 12.0, 12.0, BLACK);
+            p.rect(w, 2.0, 2.0, 12.0, 3.0, LGRAY);
+            p.frame(w, 2.0, 2.0, 12.0, 3.0, BLACK);
+            for r in 0..3 {
+                let y = 6.0 + r as f32 * 3.0;
+                p.rect(w, 3.0, y, 2.0, 2.0, YELLOW_D);
+                p.rect(w, 6.0, y, 6.0, 1.0, NAVY);
             }
         }
     }
@@ -471,11 +583,27 @@ pub fn icon(kind: IconKind, size: f32, scheme: Scheme, grayscale: bool) -> AnyEl
         |_, _, _| {},
         move |bounds, _, window, _| {
             let unit = f32::from(bounds.size.width) / 16.0;
+            let ox = f32::from(bounds.origin.x);
+            let oy = f32::from(bounds.origin.y);
+            if grayscale {
+                // Emboss: white silhouette offset (+1,+1) first.
+                let shadow = Painter {
+                    ox: ox + 1.0,
+                    oy: oy + 1.0,
+                    unit,
+                    mode: PaintMode::Silhouette,
+                };
+                draw(kind, &shadow, window, scheme);
+            }
             let p = Painter {
-                ox: f32::from(bounds.origin.x),
-                oy: f32::from(bounds.origin.y),
+                ox,
+                oy,
                 unit,
-                gray: grayscale,
+                mode: if grayscale {
+                    PaintMode::Gray
+                } else {
+                    PaintMode::Normal
+                },
             };
             draw(kind, &p, window, scheme);
         },

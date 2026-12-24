@@ -96,7 +96,7 @@ pub const TOOLBAR_PADDING: f32 = 2.0;
 pub const TOOLBAR_SEPARATOR_WIDTH: f32 = 6.0;
 
 pub const STATUS_PANEL_PADDING_X: f32 = 5.0;
-pub const STATUS_PANEL_HEIGHT: f32 = 18.0;
+pub const STATUS_PANEL_HEIGHT: f32 = 19.0;
 pub const STATUS_PANEL_GAP: f32 = 2.0;
 
 pub const PROGRESS_HEIGHT: f32 = 16.0;
@@ -116,13 +116,13 @@ pub const ICON_LARGE: f32 = 32.0;
 pub const TOOLBAR_ICON_SMALL: f32 = 16.0;
 pub const TOOLBAR_ICON_LARGE: f32 = 24.0;
 pub const STATUS_GRIP_SIZE: f32 = 13.0;
-pub const TREE_ROW_HEIGHT: f32 = 16.0;
-pub const TREE_INDENT: f32 = 16.0;
+pub const TREE_ROW_HEIGHT: f32 = 17.0;
+pub const TREE_INDENT: f32 = 19.0;
 pub const TREE_BOX_SIZE: f32 = 9.0;
 pub const LISTVIEW_ICON_CELL_W: f32 = 76.0;
 pub const LISTVIEW_ICON_CELL_H: f32 = 64.0;
-pub const LISTVIEW_SMALL_ROW_HEIGHT: f32 = 18.0;
-pub const HEADER_HEIGHT: f32 = 18.0;
+pub const LISTVIEW_SMALL_ROW_HEIGHT: f32 = 17.0;
+pub const HEADER_HEIGHT: f32 = 17.0;
 pub const TRACKBAR_HEIGHT: f32 = 28.0;
 pub const TRACKBAR_THUMB_W: f32 = 11.0;
 pub const TRACKBAR_THUMB_H: f32 = 21.0;

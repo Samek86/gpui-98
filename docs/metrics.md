@@ -138,12 +138,12 @@ toggle back (restored via ShowWindow).
 | Icon small / large | 16 / 32 | [W32] SM_CXSMICON / SM_CXICON |
 | ToolBar icon small / large | 16 / 24 | [CA] ToolBarButton SmallIcon/LargeIcon |
 | StatusBar size grip | 13 | [W32] grip approx [guess] |
-| TreeView row / indent / +/- box | 16 / 16 / 9 | [98] tree-view; box [W32] |
+| TreeView row / indent / +/- box | 17 / 19 / 9 | measured vs real Explorer screenshots (docs/explorer-fidelity.md) |
 | ListView icon cell | 76x64 | [guess] Win98 Explorer large-icon spacing |
-| ListView small row / Header height | 18 / 18 | [guess] 16px icon + padding |
+| ListView small row / Header height | 17 / 17 | measured vs real Explorer screenshots |
 | TrackBar height / thumb / tick | 28 / 11x21 / 4 | [CA] Slider approx [guess] |
 | UpDown button width | 16 | [CA] scrollbar width |
-| Rebar grip / band height | 7 / 26 | [CA] Rebar approx [guess] |
+| Rebar grip / band height | 7 / 26 (menu/address), 48 toolbar | measured vs real Explorer screenshots |
 | MonthCal cell / header | 24x16 / 18 | [guess] |
 | IPAddress field width | 28 | [guess] 3 digits + padding |
 | Pager button width | 14 | [guess] |
@@ -157,3 +157,10 @@ toggle back (restored via ShowWindow).
 | Taskbar height / Start / task button | 30 / 84 / 190 | measured from mockup scene |
 | Start menu width / item height | 190 / 24 | [guess] Win98 start menu |
 | MDI child caption | 18 | [CA] WindowCaptionHeight |
+
+## Explorer fidelity pass (2026-12-24)
+
+Measured against real Windows 98 Explorer screenshots; full table in
+`docs/explorer-fidelity.md`. Toolbar large button 42 high (24 icon +
+label below), widths 48-72; status panel 19; plain pane splitter 4;
+Folders header bar 20; details サイズ column right-aligned.

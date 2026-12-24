@@ -58,7 +58,7 @@ pub use comctl::{
 };
 pub use controls::{
     Button, CheckBox, CheckState, ComboBox, GroupBox, ListBox, ProgressBar, RadioButton, ScrollBar,
-    StatusBar, TabControl, TextBox, ToolBar, ToolButton, ToolTextLayout,
+    StatusBar, TabControl, TextBox, ToolBar, ToolButton, ToolSeparator, ToolTextLayout,
 };
 pub use core_extra::{EditableComboBox, ToolTip};
 pub use dialogs::{

@@ -41,12 +41,12 @@ Common Controls (comctl32) of the Windows 98 era, and the Win98 shell.
 
 | Control | Status | Notes |
 |---|---|---|
-| ToolBar (thin hover, toggle, separators) | impl | icon+text Below/Right/None, 16/24 icons, disabled grayscale |
-| StatusBar (panels, size grip) | impl | size_grip diagonal dots |
+| ToolBar (thin hover, toggle, separators) | impl | icon+text Below/Right/None, 16/24 icons, ToolSeparator, fixed width, dropdown_menu split arrow, disabled emboss |
+| StatusBar (panels, size grip) | impl | size_grip diagonal dots, panel_icon zone panel |
 | TabControl (property sheet) | impl | multi-row via tabs_per_row, selected row next to page |
 | ProgressBar (segmented blocks) | impl | smooth style via .smooth(true) |
-| TreeView (dotted lines, +/- boxes) | impl | keyboard, icons, virtualized rows, wheel+scrollbar |
-| ListView (icon/small/list/details) | impl | 4 modes, header sort callback, type-ahead, virtualized (300 items in gallery) |
+| TreeView (dotted lines, +/- boxes) | impl | keyboard, icons, virtualized rows, wheel+scrollbar, show_selection_always, always_scrollbars (h-scroll), root_box(false) |
+| ListView (icon/small/list/details) | impl | 4 modes, header sort callback + controlled sort, column_alignments, label-only selection, show_selection_always, always_scrollbars, type-ahead, virtualized |
 | Header control | impl | standalone, sort arrow, pressed bevel; no column drag-resize |
 | TrackBar / Slider (ticks) | impl | pointer thumb, tick snap, drag with pointer capture + keyboard |
 | UpDown / SpinBox (NumericUpDown, ButtonSpinner) | impl | type-to-edit, spin buttons; no press-and-hold repeat |
@@ -62,7 +62,7 @@ Common Controls (comctl32) of the Windows 98 era, and the Win98 shell.
 | Expander / HeaderedContentControl | impl | classic header, keyboard toggle |
 | ToggleButton / ToggleSwitch (classic rendering) | impl | sunken toggle / classic switch track |
 | AutoCompleteBox | impl | gpui-base Input editing (caret/selection/clipboard/IME), filter popup over 300 candidates, keyboard |
-| GridSplitter / SplitView | impl | drag ratio with pointer capture, keyboard |
+| GridSplitter / SplitView | impl | drag ratio with pointer capture, keyboard, plain 4px splitter |
 | Carousel / TransitioningContentControl | impl | classic skin, dots, arrows, keyboard |
 | DataGrid | impl | `datagrid` feature; virtualized 300 rows, sort, inline Input edit (select-all, Enter/blur commit, Esc cancel) |
 | ColorPicker | impl | `colorpicker` feature; palette popup + RGB steppers + HEX input (invalid reverts) |
