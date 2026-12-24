@@ -1,5 +1,7 @@
 # gpui-98
 
+**English** | [日本語](README.ja.md) | [한국어](README.ko.md)
+
 「あの頃のウィンドウを、そのまま Rust で。」
 
 A Windows 98 UI kit for [GPUI](https://gpui.rs): pixel bevels, classic
@@ -93,7 +95,8 @@ cargo run --example explorer -- [start-dir]  # read-only Explorer clone
 The gallery pages through the whole inventory (core, comctl32,
 extended, dialogs, shell, schemes, date controls); the Explorer sample
 is a read-only file browser with tree, four view modes, address bar,
-history, and context menus.
+history, and context menus. The sample UI is in Japanese, as in the
+screenshots above.
 
 ### Text rendering
 
