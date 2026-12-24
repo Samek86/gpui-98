@@ -18,9 +18,9 @@ use gpui_kit::base::Popup;
 use gpui_kit::base::input::{Input, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Anchor, AnyElement, App, AppContext as _, Bounds, ElementId, Entity, IntoElement, MouseButton,
-    ParentElement, RenderOnce, ScrollDelta, Styled, Task, Window, canvas, div, fill, point, px,
-    size,
+    Anchor, AnyElement, App, AppContext as _, Bounds, ElementId, Entity, FocusHandle, IntoElement,
+    Modifiers, MouseButton, ParentElement, Pixels, Point, RenderOnce, ScrollDelta, Styled, Task,
+    Window, canvas, div, fill, point, px, size,
 };
 use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
 
@@ -33,6 +33,20 @@ use crate::metrics;
 use crate::theme::{Rgb, Scheme};
 
 pub type TreeSelectHandler = Rc<dyn Fn(Vec<usize>, &mut Window, &mut App)>;
+/// Drag source: (item index, pointer position, modifiers) on a plain
+/// left press on a ListView item. The application decides the drag
+/// threshold and owns the ghost; see `on_drop_hover` for targets.
+pub type ItemDragHandler = Rc<dyn Fn(usize, Point<Pixels>, Modifiers, &mut Window, &mut App)>;
+/// Drop target tracking while `drag_active`: the item under the
+/// pointer (`None` over empty space / headers), with the pointer
+/// position and modifiers so the application can move its drag
+/// ghost and switch move/copy on Ctrl.
+pub type ItemDropHoverHandler =
+    Rc<dyn Fn(Option<usize>, Point<Pixels>, Modifiers, &mut Window, &mut App)>;
+/// TreeView counterpart of [`ItemDropHoverHandler`]: node path under
+/// the pointer, or `None` over empty space.
+pub type TreeDropHoverHandler =
+    Rc<dyn Fn(Option<Vec<usize>>, Point<Pixels>, Modifiers, &mut Window, &mut App)>;
 /// (path, now_expanded) — fired after every expand/collapse so the
 /// application can lazy-load children on first expansion.
 pub type TreeExpandHandler = Rc<dyn Fn(Vec<usize>, bool, &mut Window, &mut App)>;
@@ -262,6 +276,9 @@ pub struct TreeNode {
     pub label: String,
     pub icon: Option<IconKind>,
     pub children: Vec<TreeNode>,
+    /// Highlighted as the current drag-and-drop target (navy label,
+    /// like the selection, even when not selected).
+    pub drop_target: bool,
 }
 
 impl TreeNode {
@@ -270,6 +287,7 @@ impl TreeNode {
             label: label.into(),
             icon: None,
             children: Vec::new(),
+            drop_target: false,
         }
     }
     pub fn child(mut self, node: TreeNode) -> Self {
@@ -278,6 +296,10 @@ impl TreeNode {
     }
     pub fn icon(mut self, kind: IconKind) -> Self {
         self.icon = Some(kind);
+        self
+    }
+    pub fn drop_target(mut self, drop_target: bool) -> Self {
+        self.drop_target = drop_target;
         self
     }
 }
@@ -298,6 +320,7 @@ struct FlatRow {
     path: Vec<usize>,
     label: String,
     icon: Option<IconKind>,
+    drop_target: bool,
     has_children: bool,
     expanded: bool,
     /// Per level (root..=own): is this the last sibling at that level?
@@ -323,6 +346,7 @@ fn flatten_tree(
             path: prefix.clone(),
             label: node.label.clone(),
             icon: node.icon,
+            drop_target: node.drop_target,
             has_children: !node.children.is_empty(),
             expanded: is_expanded,
             last_chain: last_chain.clone(),
@@ -437,8 +461,10 @@ pub struct TreeView {
     show_selection_always: bool,
     always_scrollbars: bool,
     root_box: bool,
+    drag_active: bool,
     on_select: Option<TreeSelectHandler>,
     on_expand: Option<TreeExpandHandler>,
+    on_drop_hover: Option<TreeDropHoverHandler>,
 }
 
 impl TreeView {
@@ -453,8 +479,10 @@ impl TreeView {
             show_selection_always: false,
             always_scrollbars: false,
             root_box: true,
+            drag_active: false,
             on_select: None,
             on_expand: None,
+            on_drop_hover: None,
         }
     }
     /// TVS_SHOWSELALWAYS: selection stays navy when unfocused
@@ -504,6 +532,20 @@ impl TreeView {
         f: impl Fn(Vec<usize>, bool, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_expand = Some(Rc::new(f));
+        self
+    }
+    /// While true, pointer movement reports the node under the
+    /// pointer through `on_drop_hover` (drag-and-drop target
+    /// tracking); mark that node with [`TreeNode::drop_target`].
+    pub fn drag_active(mut self, drag_active: bool) -> Self {
+        self.drag_active = drag_active;
+        self
+    }
+    pub fn on_drop_hover(
+        mut self,
+        f: impl Fn(Option<Vec<usize>>, Point<Pixels>, Modifiers, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_drop_hover = Some(Rc::new(f));
         self
     }
 }
@@ -619,6 +661,8 @@ impl RenderOnce for TreeView {
         let max_scroll = total.saturating_sub(visible);
         let on_select = self.on_select;
         let on_expand = self.on_expand;
+        let drag_active = self.drag_active;
+        let on_drop_hover = self.on_drop_hover;
 
         // Keyboard handler works off the flattened snapshot.
         let key_rows: Vec<(Vec<usize>, bool, bool)> = rows
@@ -736,8 +780,11 @@ impl RenderOnce for TreeView {
                 let click_expand = on_expand.clone();
                 let click_path = row.path.clone();
                 let click_has_children = row.has_children;
-                let label_color = if is_selected && !disabled {
-                    selection_text(scheme, selection_shown)
+                let hover_handler = on_drop_hover.clone();
+                let hover_path = row.path.clone();
+                let highlighted = (is_selected || row.drop_target) && !disabled;
+                let label_color = if highlighted {
+                    selection_text(scheme, selection_shown || row.drop_target)
                 } else {
                     scheme.window_text
                 };
@@ -758,6 +805,22 @@ impl RenderOnce for TreeView {
                     .flex_row()
                     .items_center()
                     .overflow_hidden()
+                    .when(drag_active && hover_handler.is_some(), |d| {
+                        d.on_mouse_move(move |event, window, cx| {
+                            if let Some(f) = &hover_handler {
+                                f(
+                                    Some(hover_path.clone()),
+                                    event.position,
+                                    event.modifiers,
+                                    window,
+                                    cx,
+                                );
+                            }
+                            // The root handler reports None; do not
+                            // let this same move reach it.
+                            cx.stop_propagation();
+                        })
+                    })
                     .when(!disabled, |d| {
                         d.on_mouse_down(MouseButton::Left, move |event, window, cx| {
                             click_focus.focus(window, cx);
@@ -799,8 +862,8 @@ impl RenderOnce for TreeView {
                             .h(px(metrics::TREE_ROW_HEIGHT))
                             .flex()
                             .items_center()
-                            .when(is_selected && !disabled, |d| {
-                                d.bg(selection_bg(scheme, selection_shown))
+                            .when(highlighted, |d| {
+                                d.bg(selection_bg(scheme, selection_shown || row.drop_target))
                             })
                             .child(data_label(&row.label, scheme, label_color, disabled))
                             .when(is_selected && focused, |d| {
@@ -832,6 +895,14 @@ impl RenderOnce for TreeView {
             .flex()
             .flex_col()
             .overflow_hidden()
+            .when(drag_active && on_drop_hover.is_some(), |d| {
+                let hover = on_drop_hover.clone();
+                d.on_mouse_move(move |event, window, cx| {
+                    if let Some(f) = &hover {
+                        f(None, event.position, event.modifiers, window, cx);
+                    }
+                })
+            })
             .when(!disabled, |d| {
                 d.track_focus(&focus.tab_index(0).tab_stop(true))
                     .on_scroll(move |event, _, cx| {
@@ -849,6 +920,12 @@ impl RenderOnce for TreeView {
                         }
                     })
                     .on_key_down(move |event, window, cx| {
+                        if event.keystroke.modifiers.control
+                            || event.keystroke.modifiers.alt
+                            || event.keystroke.modifiers.platform
+                        {
+                            return;
+                        }
                         if key_rows.is_empty() {
                             return;
                         }
@@ -1313,6 +1390,13 @@ pub struct ListViewItem {
     pub label: String,
     pub icon: Option<IconKind>,
     pub columns: Vec<String>,
+    /// Rendered translucent (Explorer's cut-pending item).
+    pub dimmed: bool,
+    /// Highlighted as the current drag-and-drop target.
+    pub drop_target: bool,
+    /// Inline label editor (rename): when set, the label cell shows
+    /// this input instead of the label text.
+    pub edit_input: Option<Entity<InputState>>,
 }
 
 impl ListViewItem {
@@ -1321,6 +1405,9 @@ impl ListViewItem {
             label: label.into(),
             icon: None,
             columns: Vec::new(),
+            dimmed: false,
+            drop_target: false,
+            edit_input: None,
         }
     }
     pub fn icon(mut self, kind: IconKind) -> Self {
@@ -1329,6 +1416,18 @@ impl ListViewItem {
     }
     pub fn column(mut self, text: impl Into<String>) -> Self {
         self.columns.push(text.into());
+        self
+    }
+    pub fn dimmed(mut self, dimmed: bool) -> Self {
+        self.dimmed = dimmed;
+        self
+    }
+    pub fn drop_target(mut self, drop_target: bool) -> Self {
+        self.drop_target = drop_target;
+        self
+    }
+    pub fn edit_input(mut self, input: Entity<InputState>) -> Self {
+        self.edit_input = Some(input);
         self
     }
 }
@@ -1360,9 +1459,13 @@ pub struct ListView {
     disabled: bool,
     show_selection_always: bool,
     always_scrollbars: bool,
+    drag_active: bool,
+    focus: Option<FocusHandle>,
     on_select: Option<crate::common::SelectHandler>,
     on_sort: Option<crate::common::SelectHandler>,
     on_activate: Option<crate::common::SelectHandler>,
+    on_drag_start: Option<ItemDragHandler>,
+    on_drop_hover: Option<ItemDropHoverHandler>,
 }
 
 impl ListView {
@@ -1380,10 +1483,22 @@ impl ListView {
             disabled: false,
             show_selection_always: false,
             always_scrollbars: false,
+            drag_active: false,
+            focus: None,
             on_select: None,
             on_sort: None,
             on_activate: None,
+            on_drag_start: None,
+            on_drop_hover: None,
         }
+    }
+    /// Use an application-owned focus handle instead of the
+    /// internal keyed one, so the application can return keyboard
+    /// focus to the list (e.g. after an inline rename or a dialog
+    /// closes and the previously focused element unmounts).
+    pub fn focus_handle(mut self, focus: FocusHandle) -> Self {
+        self.focus = Some(focus);
+        self
     }
     /// Per-column right alignment (Explorer's サイズ column).
     pub fn column_alignments(mut self, alignments: Vec<bool>) -> Self {
@@ -1442,6 +1557,28 @@ impl ListView {
         self.on_activate = Some(Rc::new(f));
         self
     }
+    /// Plain left press on an item (after selection): the drag
+    /// source hook. The application applies its own threshold.
+    pub fn on_drag_start(
+        mut self,
+        f: impl Fn(usize, Point<Pixels>, Modifiers, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_drag_start = Some(Rc::new(f));
+        self
+    }
+    /// While true, pointer movement reports the item under the
+    /// pointer through `on_drop_hover`.
+    pub fn drag_active(mut self, drag_active: bool) -> Self {
+        self.drag_active = drag_active;
+        self
+    }
+    pub fn on_drop_hover(
+        mut self,
+        f: impl Fn(Option<usize>, Point<Pixels>, Modifiers, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_drop_hover = Some(Rc::new(f));
+        self
+    }
 }
 
 impl RenderOnce for ListView {
@@ -1450,7 +1587,10 @@ impl RenderOnce for ListView {
         let disabled = self.disabled;
         let mode = self.mode;
         let (entity, state) = shared::<ListState>(&self.id, "state", window, cx);
-        let focus = focus_handle(&self.id, window, cx);
+        let focus = self
+            .focus
+            .clone()
+            .unwrap_or_else(|| focus_handle(&self.id, window, cx));
         let focused = focus.is_focused(window) && !disabled;
         let selection_shown = focused || self.show_selection_always;
         let always_scrollbars = self.always_scrollbars;
@@ -1540,20 +1680,37 @@ impl RenderOnce for ListView {
 
         // ---- item element builders
         let on_activate = self.on_activate;
+        let drag_active = self.drag_active;
+        let on_drag_start = self.on_drag_start;
+        let on_drop_hover = self.on_drop_hover;
         let make_click = |index: usize| {
             let handler = on_select.clone();
             let activate = on_activate.clone();
+            let drag_start = on_drag_start.clone();
             let click_focus = focus.clone();
             move |event: &gpui_kit::MouseDownEvent, window: &mut Window, cx: &mut App| {
                 click_focus.focus(window, cx);
                 if let Some(f) = &handler {
                     f(index, window, cx);
                 }
-                if event.click_count >= 2
-                    && let Some(f) = &activate
-                {
-                    f(index, window, cx);
+                if event.click_count >= 2 {
+                    if let Some(f) = &activate {
+                        f(index, window, cx);
+                    }
+                } else if let Some(f) = &drag_start {
+                    f(index, event.position, event.modifiers, window, cx);
                 }
+            }
+        };
+        let make_hover = |index: usize| {
+            let hover = on_drop_hover.clone();
+            move |event: &gpui_kit::MouseMoveEvent, window: &mut Window, cx: &mut App| {
+                if let Some(f) = &hover {
+                    f(Some(index), event.position, event.modifiers, window, cx);
+                }
+                // The root handler reports None; do not let this
+                // same move reach it.
+                cx.stop_propagation();
             }
         };
         // Right-click selects first, so a context menu wrapped around
@@ -1579,10 +1736,11 @@ impl RenderOnce for ListView {
                     .take(rows_per_col)
                     .map(|(i, item)| {
                         let is_sel = selected == Some(i) && !disabled;
+                        let highlighted = is_sel || (item.drop_target && !disabled);
                         // Explorer: navy behind the name text only;
                         // sub-columns stay black on white.
-                        let text_color = if is_sel {
-                            selection_text(scheme, selection_shown)
+                        let text_color = if highlighted {
+                            selection_text(scheme, selection_shown || item.drop_target)
                         } else {
                             scheme.window_text
                         };
@@ -1613,28 +1771,44 @@ impl RenderOnce for ListView {
                                                 )),
                                         )
                                     })
-                                    .child(
-                                        div()
-                                            .relative()
-                                            .px(px(2.0))
-                                            .overflow_hidden()
-                                            .whitespace_nowrap()
-                                            .when(is_sel, |d| {
-                                                d.bg(selection_bg(scheme, selection_shown))
-                                            })
-                                            .child(data_label(
-                                                &item.label,
-                                                scheme,
-                                                text_color,
-                                                disabled,
-                                            ))
-                                            .when(is_sel && focused, |d| {
-                                                d.child(focus_rect_overlay(
-                                                    0.0,
-                                                    scheme.highlight_text,
+                                    .when_some(item.edit_input.clone(), |d, input| {
+                                        d.child(
+                                            div()
+                                                .relative()
+                                                .flex_1()
+                                                .h_full()
+                                                .bg(scheme.window)
+                                                .child(Input::new(&input))
+                                                .child(bevel_overlay(BevelStyle::Sunken, scheme)),
+                                        )
+                                    })
+                                    .when(item.edit_input.is_none(), |d| {
+                                        d.child(
+                                            div()
+                                                .relative()
+                                                .px(px(2.0))
+                                                .overflow_hidden()
+                                                .whitespace_nowrap()
+                                                .when(highlighted, |d| {
+                                                    d.bg(selection_bg(
+                                                        scheme,
+                                                        selection_shown || item.drop_target,
+                                                    ))
+                                                })
+                                                .child(data_label(
+                                                    &item.label,
+                                                    scheme,
+                                                    text_color,
+                                                    disabled,
                                                 ))
-                                            }),
-                                    )
+                                                .when(is_sel && focused, |d| {
+                                                    d.child(focus_rect_overlay(
+                                                        0.0,
+                                                        scheme.highlight_text,
+                                                    ))
+                                                }),
+                                        )
+                                    })
                             } else {
                                 let text =
                                     item.columns.get(ci - 1).map(|s| s.as_str()).unwrap_or("");
@@ -1659,6 +1833,10 @@ impl RenderOnce for ListView {
                             .flex()
                             .flex_row()
                             .overflow_hidden()
+                            .when(item.dimmed, |d| d.opacity(0.45))
+                            .when(drag_active && on_drop_hover.is_some(), |d| {
+                                d.on_mouse_move(make_hover(i))
+                            })
                             .when(!disabled, |d| {
                                 d.on_mouse_down(MouseButton::Left, make_click(i))
                                     .on_mouse_down(MouseButton::Right, make_right_click(i))
@@ -1692,6 +1870,7 @@ impl RenderOnce for ListView {
                     .take(rows_per_col * cols_visible)
                     .map(|(i, item)| {
                         let is_sel = selected == Some(i) && !disabled;
+                        let highlighted = is_sel || (item.drop_target && !disabled);
                         div()
                             .id((self.id.clone(), format!("item-{i}")))
                             .w(px(metrics::LISTVIEW_ICON_CELL_W))
@@ -1702,6 +1881,10 @@ impl RenderOnce for ListView {
                             .items_center()
                             .pt(px(4.0))
                             .overflow_hidden()
+                            .when(item.dimmed, |d| d.opacity(0.45))
+                            .when(drag_active && on_drop_hover.is_some(), |d| {
+                                d.on_mouse_move(make_hover(i))
+                            })
                             .when(!disabled, |d| {
                                 d.on_mouse_down(MouseButton::Left, make_click(i))
                                     .on_mouse_down(MouseButton::Right, make_right_click(i))
@@ -1715,37 +1898,60 @@ impl RenderOnce for ListView {
                                         d.child(icon(kind, metrics::ICON_LARGE, scheme, disabled))
                                     }),
                             )
-                            .child(
-                                div()
-                                    .relative()
-                                    .mt(px(2.0))
-                                    .px(px(2.0))
-                                    .w(px(metrics::LISTVIEW_ICON_CELL_W - 4.0))
-                                    .max_h(px(28.0))
-                                    .overflow_hidden()
-                                    .flex()
-                                    .justify_center()
-                                    .text_center()
-                                    .when(is_sel, |d| d.bg(selection_bg(scheme, selection_shown)))
-                                    .child(div().flex().flex_col().items_center().children(
-                                        wrap_icon_label(&item.label).into_iter().map(|line| {
-                                            data_label(
-                                                &line,
+                            .when_some(item.edit_input.clone(), |d, input| {
+                                d.child(
+                                    div()
+                                        .relative()
+                                        .mt(px(2.0))
+                                        .w(px(metrics::LISTVIEW_ICON_CELL_W - 4.0))
+                                        .h(px(18.0))
+                                        .flex_none()
+                                        .bg(scheme.window)
+                                        .child(Input::new(&input))
+                                        .child(bevel_overlay(BevelStyle::Sunken, scheme)),
+                                )
+                            })
+                            .when(item.edit_input.is_none(), |d| {
+                                d.child(
+                                    div()
+                                        .relative()
+                                        .mt(px(2.0))
+                                        .px(px(2.0))
+                                        .w(px(metrics::LISTVIEW_ICON_CELL_W - 4.0))
+                                        .max_h(px(28.0))
+                                        .overflow_hidden()
+                                        .flex()
+                                        .justify_center()
+                                        .text_center()
+                                        .when(highlighted, |d| {
+                                            d.bg(selection_bg(
                                                 scheme,
-                                                if is_sel {
-                                                    selection_text(scheme, selection_shown)
-                                                } else {
-                                                    scheme.window_text
-                                                },
-                                                disabled,
-                                            )
-                                            .into_any_element()
+                                                selection_shown || item.drop_target,
+                                            ))
+                                        })
+                                        .child(div().flex().flex_col().items_center().children(
+                                            wrap_icon_label(&item.label).into_iter().map(|line| {
+                                                data_label(
+                                                    &line,
+                                                    scheme,
+                                                    if highlighted {
+                                                        selection_text(
+                                                            scheme,
+                                                            selection_shown || item.drop_target,
+                                                        )
+                                                    } else {
+                                                        scheme.window_text
+                                                    },
+                                                    disabled,
+                                                )
+                                                .into_any_element()
+                                            }),
+                                        ))
+                                        .when(is_sel && focused, |d| {
+                                            d.child(focus_rect_overlay(0.0, scheme.highlight_text))
                                         }),
-                                    ))
-                                    .when(is_sel && focused, |d| {
-                                        d.child(focus_rect_overlay(0.0, scheme.highlight_text))
-                                    }),
-                            )
+                                )
+                            })
                             .into_any_element()
                     })
                     .collect();
@@ -1771,6 +1977,7 @@ impl RenderOnce for ListView {
                             break;
                         };
                         let is_sel = selected == Some(i) && !disabled;
+                        let highlighted = is_sel || (item.drop_target && !disabled);
                         cells.push(
                             div()
                                 .id((self.id.clone(), format!("item-{i}")))
@@ -1781,6 +1988,10 @@ impl RenderOnce for ListView {
                                 .flex_row()
                                 .items_center()
                                 .overflow_hidden()
+                                .when(item.dimmed, |d| d.opacity(0.45))
+                                .when(drag_active && on_drop_hover.is_some(), |d| {
+                                    d.on_mouse_move(make_hover(i))
+                                })
                                 .when(!disabled, |d| {
                                     d.on_mouse_down(MouseButton::Left, make_click(i))
                                         .on_mouse_down(MouseButton::Right, make_right_click(i))
@@ -1801,29 +2012,51 @@ impl RenderOnce for ListView {
                                             )),
                                     )
                                 })
-                                .child(
-                                    div()
-                                        .relative()
-                                        .px(px(2.0))
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .when(is_sel, |d| {
-                                            d.bg(selection_bg(scheme, selection_shown))
-                                        })
-                                        .child(data_label(
-                                            &item.label,
-                                            scheme,
-                                            if is_sel {
-                                                selection_text(scheme, selection_shown)
-                                            } else {
-                                                scheme.window_text
-                                            },
-                                            disabled,
-                                        ))
-                                        .when(is_sel && focused, |d| {
-                                            d.child(focus_rect_overlay(0.0, scheme.highlight_text))
-                                        }),
-                                )
+                                .when_some(item.edit_input.clone(), |d, input| {
+                                    d.child(
+                                        div()
+                                            .relative()
+                                            .flex_1()
+                                            .h_full()
+                                            .bg(scheme.window)
+                                            .child(Input::new(&input))
+                                            .child(bevel_overlay(BevelStyle::Sunken, scheme)),
+                                    )
+                                })
+                                .when(item.edit_input.is_none(), |d| {
+                                    d.child(
+                                        div()
+                                            .relative()
+                                            .px(px(2.0))
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .when(highlighted, |d| {
+                                                d.bg(selection_bg(
+                                                    scheme,
+                                                    selection_shown || item.drop_target,
+                                                ))
+                                            })
+                                            .child(data_label(
+                                                &item.label,
+                                                scheme,
+                                                if highlighted {
+                                                    selection_text(
+                                                        scheme,
+                                                        selection_shown || item.drop_target,
+                                                    )
+                                                } else {
+                                                    scheme.window_text
+                                                },
+                                                disabled,
+                                            ))
+                                            .when(is_sel && focused, |d| {
+                                                d.child(focus_rect_overlay(
+                                                    0.0,
+                                                    scheme.highlight_text,
+                                                ))
+                                            }),
+                                    )
+                                })
                                 .into_any_element(),
                         );
                     }
@@ -1846,6 +2079,7 @@ impl RenderOnce for ListView {
 
         // ---- keyboard / wheel
         let labels: Vec<String> = self.items.iter().map(|i| i.label.clone()).collect();
+        let editing = self.items.iter().any(|i| i.edit_input.is_some());
         let key_state = state.clone();
         let key_entity = entity.clone();
         let key_select = on_select.clone();
@@ -1880,6 +2114,14 @@ impl RenderOnce for ListView {
             .flex()
             .flex_col()
             .overflow_hidden()
+            .when(drag_active && on_drop_hover.is_some(), |d| {
+                let hover = on_drop_hover.clone();
+                d.on_mouse_move(move |event, window, cx| {
+                    if let Some(f) = &hover {
+                        f(None, event.position, event.modifiers, window, cx);
+                    }
+                })
+            })
             .when(!disabled, |d| {
                 d.track_focus(&focus.tab_index(0).tab_stop(true))
                     .on_scroll(move |event, _, cx| {
@@ -1897,6 +2139,21 @@ impl RenderOnce for ListView {
                         }
                     })
                     .on_key_down(move |event, window, cx| {
+                        // Ctrl/Alt chords belong to the application
+                        // (copy/paste, menu access keys), not to
+                        // type-ahead or cursor movement.
+                        if event.keystroke.modifiers.control
+                            || event.keystroke.modifiers.alt
+                            || event.keystroke.modifiers.platform
+                        {
+                            return;
+                        }
+                        // An inline label editor owns the keyboard:
+                        // Enter/arrows must not activate or move
+                        // the selection underneath it.
+                        if editing {
+                            return;
+                        }
                         if total == 0 {
                             return;
                         }

@@ -1,24 +1,37 @@
-//! gpui-98 Explorer sample: a read-only Windows 98 Explorer clone.
+//! gpui-98 Explorer sample: a working Windows 98 Explorer clone.
 //!
-//! Real filesystem browsing: virtual Desktop / My Computer roots in
-//! the folder tree (like the original), ListView in four modes,
-//! editable address combo with history and a Go button, back/forward
-//! navigation with history dropdowns, context menu, properties and
-//! About dialogs. Mutating operations (delete / rename / paste /
-//! undo) are disabled on purpose: a sample must never touch the
-//! user's files. Fidelity notes: `docs/explorer-fidelity.md`.
+//! Real filesystem browsing and file operations: virtual Desktop /
+//! My Computer roots in the folder tree (like the original),
+//! ListView in four modes, editable address combo with history and
+//! a Go button, back/forward navigation with history dropdowns,
+//! context menu, properties and About dialogs. Copy / cut / paste
+//! (Ctrl+C/X/V, toolbar, menus), inline rename (F2), new folder,
+//! delete to the recycle bin / trash after confirmation, and
+//! drag-and-drop from the list onto tree or list folders (move,
+//! Ctrl for copy, Esc cancels) all operate on real files; every
+//! destructive step asks first. Undo and shortcut creation stay
+//! disabled. Fidelity notes: `docs/explorer-fidelity.md`.
+//!
+//! Clipboard: an internal file clipboard is authoritative; the OS
+//! clipboard is also written as file paths and read back on paste,
+//! so files copied in the OS file manager paste here where GPUI
+//! supports it (Windows: CF_HDROP read works, write is a no-op in
+//! GPUI's Windows clipboard, so copying *to* Explorer does not
+//! work there yet).
 //!
 //! Run: `cargo run --example explorer -- [start-dir]`
 //! Capture helpers: `GPUI98_EXPLORER_MODE=icon|small|list|details`,
 //! `GPUI98_EXPLORER_SELECT=<index>`.
 
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::rc::Rc;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use gpui_98::kit::base::input::{InputEvent, InputState};
 use gpui_98::kit::{
-    App, Bounds, Context, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement,
-    Render, StatefulInteractiveElement as _, Styled, Subscription, WeakEntity, Window, div, point,
+    App, Bounds, ClipboardEntry, ClipboardItem, Context, Entity, ExternalPaths, FocusHandle,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement, Render,
+    StatefulInteractiveElement as _, Styled, Subscription, WeakEntity, Window, div, point,
     prelude::FluentBuilder as _, px, size,
 };
 use gpui_98::prelude::*;
@@ -452,12 +465,18 @@ impl DirNode {
         self.has_sub = !children.is_empty();
         self.children = Some(children);
     }
-    fn to_tree_node(&self) -> TreeNode {
-        let mut node = TreeNode::new(self.name.clone()).icon(self.icon);
+    /// `path` is this node's TreeView index path (root is `[0]`);
+    /// `drop_target` is the path currently highlighted for a drag.
+    fn to_tree_node(&self, path: &[usize], drop_target: Option<&[usize]>) -> TreeNode {
+        let mut node = TreeNode::new(self.name.clone())
+            .icon(self.icon)
+            .drop_target(drop_target == Some(path));
         match &self.children {
             Some(children) => {
-                for child in children {
-                    node = node.child(child.to_tree_node());
+                for (i, child) in children.iter().enumerate() {
+                    let mut child_path = path.to_vec();
+                    child_path.push(i);
+                    node = node.child(child.to_tree_node(&child_path, drop_target));
                 }
             }
             None if self.has_sub => {
@@ -467,6 +486,23 @@ impl DirNode {
             None => {}
         }
         node
+    }
+    /// Reload the loaded node for folder `dir` (after a file
+    /// operation changed its children), wherever it sits in the
+    /// tree. Unloaded subtrees are left alone.
+    fn reload_folder(&mut self, dir: &Path) {
+        if let NodeKind::Folder(path) = &self.kind
+            && path == dir
+        {
+            self.children = None;
+            self.load();
+            return;
+        }
+        if let Some(children) = &mut self.children {
+            for child in children {
+                child.reload_folder(dir);
+            }
+        }
     }
     fn node_at_mut(&mut self, path: &[usize]) -> Option<&mut DirNode> {
         if path.is_empty() {
@@ -515,6 +551,218 @@ impl DirNode {
     }
 }
 
+// ------------------------------------------------------------ file ops
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClipMode {
+    Copy,
+    /// Cut-paste and drag-move.
+    Move,
+}
+
+/// "コピー ～ name", then "コピー (2) ～ name", ... (Win98 naming
+/// for pasting a copy into the same folder).
+fn unique_copy_name(dir: &Path, name: &str) -> String {
+    let first = format!("コピー ～ {name}");
+    if !dir.join(&first).exists() {
+        return first;
+    }
+    for n in 2.. {
+        let candidate = format!("コピー ({n}) ～ {name}");
+        if !dir.join(&candidate).exists() {
+            return candidate;
+        }
+    }
+    unreachable!()
+}
+
+/// "新しいフォルダ", then "新しいフォルダ (2)", ...
+fn unique_new_folder_name(dir: &Path) -> String {
+    if !dir.join("新しいフォルダ").exists() {
+        return "新しいフォルダ".to_string();
+    }
+    for n in 2.. {
+        let candidate = format!("新しいフォルダ ({n})");
+        if !dir.join(&candidate).exists() {
+            return candidate;
+        }
+    }
+    unreachable!()
+}
+
+/// A name the user typed in the rename editor, or why it is invalid.
+fn validate_name(name: &str) -> Result<String, String> {
+    let name = name.trim().to_string();
+    if name.is_empty() {
+        return Err("名前を入力してください。".to_string());
+    }
+    if name == "." || name == ".." || name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
+    {
+        return Err("ファイル名に次の文字は使えません:\n\\ / : * ? \" < > |".to_string());
+    }
+    Ok(name)
+}
+
+/// Recursive copy; an existing destination directory is merged
+/// into (Explorer's overwrite behaviour), files are replaced.
+fn copy_recursive(src: &Path, dst: &Path) -> Result<(), String> {
+    let meta = std::fs::metadata(src).map_err(|e| format!("{}: {e}", display_path(src)))?;
+    if meta.is_dir() {
+        std::fs::create_dir_all(dst).map_err(|e| format!("{}: {e}", display_path(dst)))?;
+        let rd = std::fs::read_dir(src).map_err(|e| format!("{}: {e}", display_path(src)))?;
+        for item in rd {
+            let item = item.map_err(|e| format!("{e}"))?;
+            copy_recursive(&item.path(), &dst.join(item.file_name()))?;
+        }
+        Ok(())
+    } else {
+        if dst.is_dir() {
+            return Err(format!(
+                "{} はフォルダなので上書きできません。",
+                display_path(dst)
+            ));
+        }
+        std::fs::copy(src, dst)
+            .map(|_| ())
+            .map_err(|e| format!("{}: {e}", display_path(src)))
+    }
+}
+
+fn remove_path(path: &Path) -> Result<(), String> {
+    let result = if path.is_dir() && !path.is_symlink() {
+        std::fs::remove_dir_all(path)
+    } else {
+        std::fs::remove_file(path)
+    };
+    result.map_err(|e| format!("{}: {e}", display_path(path)))
+}
+
+/// Move `src` to `dst` (overwrite already confirmed by the caller):
+/// rename when possible, copy+delete across filesystems, merge
+/// when both sides are folders.
+fn move_path(src: &Path, dst: &Path) -> Result<(), String> {
+    if dst.exists() {
+        if src.is_dir() && dst.is_dir() {
+            copy_recursive(src, dst)?;
+            return remove_path(src);
+        }
+        remove_path(dst)?;
+    }
+    match std::fs::rename(src, dst) {
+        Ok(()) => Ok(()),
+        Err(_) => {
+            copy_recursive(src, dst)?;
+            remove_path(src)
+        }
+    }
+}
+
+/// Move `path` into a freedesktop-style trash directory
+/// (`files/` + `info/*.trashinfo`), picking a free name.
+fn trash_into(trash_dir: &Path, path: &Path) -> Result<(), String> {
+    let files = trash_dir.join("files");
+    let info = trash_dir.join("info");
+    std::fs::create_dir_all(&files).map_err(|e| format!("{e}"))?;
+    std::fs::create_dir_all(&info).map_err(|e| format!("{e}"))?;
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".to_string());
+    let mut candidate = name.clone();
+    for n in 2.. {
+        if !files.join(&candidate).exists() && !info.join(format!("{candidate}.trashinfo")).exists()
+        {
+            break;
+        }
+        candidate = format!("{name} ({n})");
+    }
+    let absolute = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let encoded: String = absolute
+        .to_string_lossy()
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'~') {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect();
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let (y, m, d) = civil_from_days(secs.div_euclid(86_400));
+    let tod = secs.rem_euclid(86_400);
+    let info_text = format!(
+        "[Trash Info]\nPath={encoded}\nDeletionDate={y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}\n",
+        tod / 3600,
+        (tod % 3600) / 60,
+        tod % 60
+    );
+    std::fs::write(info.join(format!("{candidate}.trashinfo")), info_text)
+        .map_err(|e| format!("{e}"))?;
+    move_path(path, &files.join(&candidate))
+}
+
+/// Send `path` to the recycle bin / trash. Never falls back to a
+/// permanent delete: failure is an error the caller shows.
+fn recycle(path: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        // No unsafe FFI in this crate (SHFileOperation is out), so
+        // ask .NET's FileSystem API through PowerShell; the path
+        // travels in an environment variable, never in the script
+        // text, so quoting cannot break out.
+        use std::os::windows::process::CommandExt as _;
+        let script = "Add-Type -AssemblyName Microsoft.VisualBasic; \
+            $p = $env:GPUI98_RECYCLE_PATH; \
+            if ([IO.Directory]::Exists($p)) { \
+                [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($p, 'OnlyErrorDialogs', 'SendToRecycleBin') \
+            } else { \
+                [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($p, 'OnlyErrorDialogs', 'SendToRecycleBin') \
+            }";
+        let status = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .env("GPUI98_RECYCLE_PATH", path)
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+            .status()
+            .map_err(|e| format!("ごみ箱へ移動できませんでした: {e}"))?;
+        if status.success() && !path.exists() {
+            Ok(())
+        } else {
+            Err("ごみ箱へ移動できませんでした。".to_string())
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let home = std::env::var_os("HOME").ok_or("HOME が分かりません。")?;
+        let trash = PathBuf::from(home).join(".Trash");
+        std::fs::create_dir_all(&trash).map_err(|e| format!("{e}"))?;
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "file".to_string());
+        let mut candidate = name.clone();
+        for n in 2.. {
+            if !trash.join(&candidate).exists() {
+                break;
+            }
+            candidate = format!("{name} ({n})");
+        }
+        move_path(path, &trash.join(candidate))
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let data_home = std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+            .ok_or("ごみ箱の場所が分かりません。")?;
+        trash_into(&data_home.join("Trash"), path)
+    }
+}
+
 // ------------------------------------------------------------ app state
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -529,7 +777,40 @@ enum Dialog {
     None,
     About,
     Properties(Entry),
-    Message { title: String, body: String },
+    Message {
+        title: String,
+        body: String,
+    },
+    /// Delete confirmation (recycle bin); はい performs it.
+    ConfirmDelete(Entry),
+    /// Overwrite confirmation for a paste / drop transfer.
+    ConfirmOverwrite {
+        sources: Vec<PathBuf>,
+        dest: PathBuf,
+        mode: ClipMode,
+        names: Vec<String>,
+    },
+}
+
+/// Internal file clipboard. `os_snapshot` is what the OS clipboard
+/// held when we copied, so paste can tell "still ours" apart from
+/// "the user copied something else in the OS file manager since".
+struct FileClip {
+    paths: Vec<PathBuf>,
+    mode: ClipMode,
+    os_snapshot: Vec<PathBuf>,
+}
+
+/// In-progress drag from the list. `active` once the pointer moved
+/// past the threshold; before that it is just a click.
+struct DragState {
+    index: usize,
+    start: (f32, f32),
+    pos: (f32, f32),
+    active: bool,
+    copy: bool,
+    target_list: Option<usize>,
+    target_tree: Option<Vec<usize>>,
 }
 
 struct Explorer {
@@ -551,7 +832,21 @@ struct Explorer {
     show_statusbar: bool,
     show_folders: bool,
     dialog: Dialog,
+    clipboard: Option<FileClip>,
+    drag: Option<DragState>,
+    renaming: Option<usize>,
+    rename_input: Entity<InputState>,
+    /// Keyboard focus for the file list, owned here so it can be
+    /// restored after rename/dialogs unmount the focused element.
+    list_focus: FocusHandle,
+    /// Previous render's dialog/rename state, for focus restore.
+    was_modal: bool,
+    /// Cached OS-clipboard file paths (paste enable state), with
+    /// the time they were read; reading every render is wasteful
+    /// and, on X11, a round-trip to the selection owner.
+    os_clip_cache: (Instant, Vec<PathBuf>),
     _address_sub: Subscription,
+    _rename_sub: Subscription,
 }
 
 impl Explorer {
@@ -568,6 +863,13 @@ impl Explorer {
                 this.navigate_typed(text, window, cx);
             }
         });
+        let rename_input = cx.new(|cx| InputState::new(window, cx));
+        let rename_sub =
+            cx.subscribe_in(&rename_input, window, |this, _input, event, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.commit_rename(window, cx);
+                }
+            });
         let mut tree_root = DirNode::desktop();
         tree_root.load();
         let entries = entries_for(&location).unwrap_or_default();
@@ -613,7 +915,18 @@ impl Explorer {
             show_statusbar: true,
             show_folders: true,
             dialog: Dialog::None,
+            clipboard: None,
+            drag: None,
+            renaming: None,
+            rename_input,
+            list_focus: cx.focus_handle(),
+            was_modal: false,
+            os_clip_cache: (
+                Instant::now() - std::time::Duration::from_secs(10),
+                Vec::new(),
+            ),
             _address_sub: sub,
+            _rename_sub: rename_sub,
         }
     }
 
@@ -661,6 +974,8 @@ impl Explorer {
         self.location = target;
         self.entries = entries;
         self.selected = None;
+        self.renaming = None;
+        self.drag = None;
         if self.address_history.first() != Some(&self.location) {
             self.address_history.retain(|p| p != &self.location);
             self.address_history.insert(0, self.location.clone());
@@ -811,6 +1126,9 @@ impl Explorer {
     }
 
     fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.renaming.is_some() {
+            return;
+        }
         let Some(entry) = self.entries.get(index).cloned() else {
             return;
         };
@@ -821,21 +1139,419 @@ impl Explorer {
         } else {
             self.dialog = Dialog::Message {
                 title: "エクスプローラ".to_string(),
-                body: format!(
-                    "{} はサンプルでは開きません。\n（読み取り専用エクスプローラです）",
-                    entry.name
-                ),
+                body: format!("{} はサンプルでは開きません。", entry.name),
             };
             cx.notify();
         }
     }
 
-    fn read_only_notice(&mut self, cx: &mut Context<Self>) {
+    // ---------------------------------------------------- file operations
+
+    fn current_dir(&self) -> Option<PathBuf> {
+        match &self.location {
+            Location::Folder(path) => Some(path.clone()),
+            _ => None,
+        }
+    }
+
+    /// The selected entry when it is a real file/folder that file
+    /// operations may touch (not a virtual Desktop/My Computer
+    /// object).
+    fn selected_real(&self) -> Option<Entry> {
+        let entry = self.selected.and_then(|i| self.entries.get(i).cloned())?;
+        if entry.target.is_none()
+            && !entry.path.as_os_str().is_empty()
+            && matches!(self.location, Location::Folder(_))
+        {
+            Some(entry)
+        } else {
+            None
+        }
+    }
+
+    fn error_dialog(&mut self, body: String, cx: &mut Context<Self>) {
         self.dialog = Dialog::Message {
             title: "エクスプローラ".to_string(),
-            body: "サンプルでは実行されません。\n（読み取り専用エクスプローラです）".to_string(),
+            body,
         };
         cx.notify();
+    }
+
+    /// File paths currently on the OS clipboard, if any.
+    fn os_clip_paths(cx: &App) -> Vec<PathBuf> {
+        let Some(item) = cx.read_from_clipboard() else {
+            return Vec::new();
+        };
+        for entry in item.entries() {
+            if let ClipboardEntry::ExternalPaths(paths) = entry {
+                return paths.paths().to_vec();
+            }
+        }
+        Vec::new()
+    }
+
+    /// Paste would do something: internal clipboard, or files on
+    /// the OS clipboard (cached; see `os_clip_cache`).
+    fn can_paste(&mut self, cx: &App) -> bool {
+        if self.current_dir().is_none() {
+            return false;
+        }
+        if self.clipboard.is_some() {
+            return true;
+        }
+        if self.drag.is_none() && self.os_clip_cache.0.elapsed().as_millis() > 800 {
+            self.os_clip_cache = (Instant::now(), Self::os_clip_paths(cx));
+        }
+        !self.os_clip_cache.1.is_empty()
+    }
+
+    fn copy_selected(&mut self, mode: ClipMode, cx: &mut Context<Self>) {
+        let Some(entry) = self.selected_real() else {
+            return;
+        };
+        let os_snapshot = Self::os_clip_paths(cx);
+        // Best effort: GPUI's Windows clipboard ignores file-path
+        // entries on write (CF_HDROP read works), other platforms
+        // may accept them. The internal clipboard is authoritative.
+        cx.write_to_clipboard(ClipboardItem {
+            entries: vec![ClipboardEntry::ExternalPaths(ExternalPaths(
+                [entry.path.clone()].into_iter().collect(),
+            ))],
+        });
+        self.clipboard = Some(FileClip {
+            paths: vec![entry.path],
+            mode,
+            os_snapshot,
+        });
+        cx.notify();
+    }
+
+    fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dest) = self.current_dir() else {
+            return;
+        };
+        let os_paths = Self::os_clip_paths(cx);
+        let (sources, mode) = match &self.clipboard {
+            // Still our copy (OS clipboard unchanged, or it holds
+            // exactly our paths): honour copy vs cut.
+            Some(clip)
+                if os_paths.is_empty()
+                    || os_paths == clip.paths
+                    || os_paths == clip.os_snapshot =>
+            {
+                (clip.paths.clone(), clip.mode)
+            }
+            // The user copied files in the OS file manager since.
+            _ if !os_paths.is_empty() => (os_paths, ClipMode::Copy),
+            Some(clip) => (clip.paths.clone(), clip.mode),
+            None => return,
+        };
+        self.transfer(sources, dest, mode, window, cx);
+    }
+
+    /// Copy/move `sources` into `dest`, asking before overwriting.
+    fn transfer(
+        &mut self,
+        sources: Vec<PathBuf>,
+        dest: PathBuf,
+        mode: ClipMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Cut-paste / drop onto the sources' own folder: a no-op
+        // that keeps the cut pending, like Explorer.
+        if mode == ClipMode::Move
+            && sources
+                .iter()
+                .all(|src| src.parent() == Some(dest.as_path()))
+        {
+            cx.notify();
+            return;
+        }
+        let mut conflicts: Vec<String> = Vec::new();
+        for src in &sources {
+            let Some(name) = src.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+                continue;
+            };
+            if !src.exists() {
+                self.error_dialog(format!("{} が見つかりません。", display_path(src)), cx);
+                return;
+            }
+            if src.is_dir() && dest.starts_with(src) {
+                self.error_dialog(
+                    format!(
+                        "{} は自分自身の中には{}できません。",
+                        name,
+                        if mode == ClipMode::Copy {
+                            "コピー"
+                        } else {
+                            "移動"
+                        }
+                    ),
+                    cx,
+                );
+                return;
+            }
+            let same_folder = src.parent() == Some(dest.as_path());
+            if same_folder && mode == ClipMode::Move {
+                continue; // dropping/pasting onto its own folder
+            }
+            if !same_folder && dest.join(&name).exists() {
+                conflicts.push(name);
+            }
+        }
+        if !conflicts.is_empty() {
+            self.dialog = Dialog::ConfirmOverwrite {
+                sources,
+                dest,
+                mode,
+                names: conflicts,
+            };
+            cx.notify();
+            return;
+        }
+        self.perform_transfer(sources, dest, mode, window, cx);
+    }
+
+    fn perform_transfer(
+        &mut self,
+        sources: Vec<PathBuf>,
+        dest: PathBuf,
+        mode: ClipMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut first_target: Option<PathBuf> = None;
+        let mut errors: Vec<String> = Vec::new();
+        let mut touched: Vec<PathBuf> = vec![dest.clone()];
+        for src in &sources {
+            let Some(name) = src.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+                continue;
+            };
+            if let Some(parent) = src.parent() {
+                touched.push(parent.to_path_buf());
+            }
+            let same_folder = src.parent() == Some(dest.as_path());
+            if same_folder && mode == ClipMode::Move {
+                continue;
+            }
+            let target_name = if same_folder {
+                unique_copy_name(&dest, &name)
+            } else {
+                name
+            };
+            let target = dest.join(&target_name);
+            let result = match mode {
+                ClipMode::Copy => copy_recursive(src, &target),
+                ClipMode::Move => move_path(src, &target),
+            };
+            match result {
+                Ok(()) => {
+                    if first_target.is_none() {
+                        first_target = Some(target);
+                    }
+                }
+                Err(e) => errors.push(e),
+            }
+        }
+        if mode == ClipMode::Move {
+            // A cut is spent once pasted/dropped, even on partial
+            // failure: the sources that moved are gone.
+            self.clipboard = None;
+        }
+        for dir in touched {
+            self.tree_root.reload_folder(&dir);
+        }
+        self.refresh_select(first_target.as_deref(), window, cx);
+        if !errors.is_empty() {
+            self.error_dialog(errors.join("\n"), cx);
+        }
+    }
+
+    /// Refresh the listing, keeping `select` (a path in the current
+    /// folder) selected when given.
+    fn refresh_select(
+        &mut self,
+        select: Option<&Path>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.refresh(window, cx);
+        if let Some(path) = select {
+            self.selected = self.entries.iter().position(|e| e.path == path);
+            cx.notify();
+        }
+    }
+
+    fn new_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dir) = self.current_dir() else {
+            return;
+        };
+        let path = dir.join(unique_new_folder_name(&dir));
+        match std::fs::create_dir(&path) {
+            Ok(()) => {
+                self.tree_root.reload_folder(&dir);
+                self.refresh_select(Some(&path), window, cx);
+                if let Some(index) = self.selected {
+                    self.begin_rename(index, window, cx);
+                }
+            }
+            Err(e) => self.error_dialog(format!("フォルダを作成できませんでした。\n\n{e}"), cx),
+        }
+    }
+
+    fn begin_rename(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.dialog, Dialog::None) {
+            return;
+        }
+        let Some(entry) = self.entries.get(index).cloned() else {
+            return;
+        };
+        if entry.target.is_some() || entry.path.as_os_str().is_empty() {
+            return;
+        }
+        self.selected = Some(index);
+        self.renaming = Some(index);
+        // Select the stem only, extension excluded (files); folders
+        // and dotfiles select the whole name.
+        let stem_len = if entry.is_dir {
+            entry.name.len()
+        } else {
+            Path::new(&entry.name)
+                .file_stem()
+                .map(|s| s.to_string_lossy().len())
+                .filter(|len| *len > 0)
+                .unwrap_or(entry.name.len())
+        };
+        let name = entry.name.clone();
+        self.rename_input.update(cx, |state, cx| {
+            state.set_value(name, window, cx);
+            state.set_selected_range(0..stem_len, cx);
+            state.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    fn commit_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.dialog, Dialog::None) {
+            return;
+        }
+        let Some(index) = self.renaming else {
+            return;
+        };
+        let Some(entry) = self.entries.get(index).cloned() else {
+            self.renaming = None;
+            cx.notify();
+            return;
+        };
+        let typed = self.rename_input.read(cx).value().to_string();
+        let name = match validate_name(&typed) {
+            Ok(name) => name,
+            Err(e) => {
+                // Stay in edit mode behind the message, like Explorer.
+                self.error_dialog(e, cx);
+                return;
+            }
+        };
+        if name == entry.name {
+            self.renaming = None;
+            cx.notify();
+            return;
+        }
+        let target = entry
+            .path
+            .parent()
+            .map(|parent| parent.join(&name))
+            .unwrap_or_else(|| PathBuf::from(&name));
+        if target.exists() {
+            self.error_dialog(
+                format!("{name} は既に存在します。別の名前を指定してください。"),
+                cx,
+            );
+            return;
+        }
+        match std::fs::rename(&entry.path, &target) {
+            Ok(()) => {
+                self.renaming = None;
+                if entry.is_dir
+                    && let Some(parent) = entry.path.parent()
+                {
+                    self.tree_root.reload_folder(parent);
+                }
+                self.refresh_select(Some(&target), window, cx);
+            }
+            Err(e) => self.error_dialog(format!("名前を変更できませんでした。\n\n{e}"), cx),
+        }
+    }
+
+    fn cancel_rename(&mut self, cx: &mut Context<Self>) {
+        if self.renaming.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn request_delete(&mut self, cx: &mut Context<Self>) {
+        if let Some(entry) = self.selected_real() {
+            self.dialog = Dialog::ConfirmDelete(entry);
+            cx.notify();
+        }
+    }
+
+    fn perform_delete(&mut self, entry: Entry, window: &mut Window, cx: &mut Context<Self>) {
+        match recycle(&entry.path) {
+            Ok(()) => {
+                if let Some(parent) = entry.path.parent() {
+                    self.tree_root.reload_folder(parent);
+                }
+                self.refresh(window, cx);
+            }
+            Err(e) => self.error_dialog(e, cx),
+        }
+    }
+
+    fn finish_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(drag) = self.drag.take() else {
+            return;
+        };
+        if !drag.active {
+            cx.notify();
+            return;
+        }
+        let dest = self.drop_dest_for(&drag);
+        let Some(entry) = self.entries.get(drag.index).cloned() else {
+            cx.notify();
+            return;
+        };
+        match dest {
+            Some(dest) if entry.target.is_none() && !entry.path.as_os_str().is_empty() => {
+                let mode = if drag.copy {
+                    ClipMode::Copy
+                } else {
+                    ClipMode::Move
+                };
+                self.transfer(vec![entry.path], dest, mode, window, cx);
+            }
+            _ => cx.notify(),
+        }
+    }
+
+    fn drop_dest_for(&self, drag: &DragState) -> Option<PathBuf> {
+        if let Some(path) = &drag.target_tree
+            && path.len() > 1
+            && let Some(Location::Folder(dir)) = self.tree_root.location_at(&path[1..])
+        {
+            return Some(dir);
+        }
+        if let Some(index) = drag.target_list
+            && index != drag.index
+            && let Some(entry) = self.entries.get(index)
+            && entry.is_dir
+            && entry.target.is_none()
+            && !entry.path.as_os_str().is_empty()
+        {
+            return Some(entry.path.clone());
+        }
+        None
     }
 
     fn set_sort(&mut self, column: usize, cx: &mut Context<Self>) {
@@ -971,6 +1687,62 @@ impl Explorer {
                     .on_button(move |_, window, cx| close(window, cx))
                     .into_any_element()
             }
+            Dialog::ConfirmDelete(entry) => {
+                let entry = entry.clone();
+                let weak = weak.clone();
+                MessageBox::new(
+                    "confirm-delete",
+                    "ファイルの削除の確認",
+                    format!("{} をごみ箱に移しますか？", entry.name),
+                    scheme,
+                )
+                .icon(MessageBoxIcon::Question)
+                .buttons(vec!["はい(&Y)".to_string(), "いいえ(&N)".to_string()])
+                .on_button(move |button, window, cx| {
+                    let entry = entry.clone();
+                    let _ = weak.update(cx, |this, cx| {
+                        this.dialog = Dialog::None;
+                        if button == 0 {
+                            this.perform_delete(entry, window, cx);
+                        } else {
+                            cx.notify();
+                        }
+                    });
+                })
+                .into_any_element()
+            }
+            Dialog::ConfirmOverwrite {
+                sources,
+                dest,
+                mode,
+                names,
+            } => {
+                let (sources, dest, mode) = (sources.clone(), dest.clone(), *mode);
+                let weak = weak.clone();
+                MessageBox::new(
+                    "confirm-overwrite",
+                    "ファイルの上書きの確認",
+                    format!(
+                        "このフォルダには既に {} が存在します。\n上書きしますか？",
+                        names.join(", ")
+                    ),
+                    scheme,
+                )
+                .icon(MessageBoxIcon::Warning)
+                .buttons(vec!["はい(&Y)".to_string(), "いいえ(&N)".to_string()])
+                .on_button(move |button, window, cx| {
+                    let (sources, dest) = (sources.clone(), dest.clone());
+                    let _ = weak.update(cx, |this, cx| {
+                        this.dialog = Dialog::None;
+                        if button == 0 {
+                            this.perform_transfer(sources, dest, mode, window, cx);
+                        } else {
+                            cx.notify();
+                        }
+                    });
+                })
+                .into_any_element()
+            }
             Dialog::Properties(entry) => {
                 let row = |label: &'static str, value: String| {
                     div()
@@ -1046,6 +1818,42 @@ impl Explorer {
     }
 }
 
+impl Explorer {
+    /// Translucent icon + name following the pointer during a drag,
+    /// with a + badge when Ctrl makes it a copy.
+    fn drag_ghost(&self) -> Option<gpui_98::kit::AnyElement> {
+        let drag = self.drag.as_ref().filter(|d| d.active)?;
+        let entry = self.entries.get(drag.index)?;
+        Some(
+            div()
+                .absolute()
+                .left(px(drag.pos.0 + 14.0))
+                .top(px(drag.pos.1 + 10.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(4.0))
+                .opacity(0.65)
+                .child(gpui_98::icon(entry.icon(), 16.0, self.scheme, false))
+                .child(Label::new(entry.name.clone(), self.scheme))
+                .when(drag.copy, |d| {
+                    d.child(
+                        div()
+                            .w(px(11.0))
+                            .h(px(11.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .bg(self.scheme.highlight)
+                            .text_color(self.scheme.highlight_text)
+                            .child("+"),
+                    )
+                })
+                .into_any_element(),
+        )
+    }
+}
+
 /// Own emblem for the menu band's right box (the original holds the
 /// IE logo, a Microsoft asset we do not copy): dark sunken box with
 /// an abstract four-pane mark.
@@ -1088,6 +1896,45 @@ impl Render for Explorer {
         let can_forward = !self.forward_stack.is_empty();
         let can_up = self.parent_location().is_some();
         let has_selection = self.selected.is_some();
+        let has_real_selection = self.selected_real().is_some();
+        let in_folder = self.current_dir().is_some();
+        let can_paste = self.can_paste(cx);
+        let drag_active = self.drag.as_ref().is_some_and(|d| d.active);
+        // When a dialog closes or a rename ends, the focused
+        // element unmounts and keyboard focus would be lost;
+        // return it to the file list so F2/Delete/Ctrl+C keep
+        // working without a click.
+        let modal = !matches!(self.dialog, Dialog::None) || self.renaming.is_some();
+        if self.was_modal && !modal {
+            self.list_focus.focus(window, cx);
+        }
+        self.was_modal = modal;
+
+        // One Esc cancels the topmost thing: dialog, then rename,
+        // then drag -- even while the rename input has focus (IME
+        // composition still wins its Esc, per esc_intercept).
+        {
+            let esc_id: gpui_98::kit::ElementId = "explorer-esc".into();
+            let esc = gpui_98::common::esc_intercept(&esc_id, window, cx);
+            let weak_esc = weak.clone();
+            let mut data = esc.borrow_mut();
+            data.active =
+                !matches!(self.dialog, Dialog::None) || self.renaming.is_some() || drag_active;
+            data.inputs = vec![self.rename_input.clone()];
+            data.focus = None;
+            data.on_escape = Some(Rc::new(move |_, cx| {
+                let _ = weak_esc.update(cx, |this, cx| {
+                    if !matches!(this.dialog, Dialog::None) {
+                        this.dialog = Dialog::None;
+                        cx.notify();
+                    } else if this.renaming.is_some() {
+                        this.cancel_rename(cx);
+                    } else if this.drag.take().is_some() {
+                        cx.notify();
+                    }
+                });
+            }));
+        }
 
         let mut favorite_items = vec![
             MenuItem::new("fav-add", "お気に入りに追加(&A)"),
@@ -1105,10 +1952,11 @@ impl Render for Explorer {
                 "ファイル(&F)",
                 vec![
                     MenuItem::new("open", "開く(&O)").disabled(!has_selection),
+                    MenuItem::new("new-folder", "新しいフォルダ(&N)").disabled(!in_folder),
                     MenuItem::separator(),
                     MenuItem::new("shortcut", "ショートカットの作成(&S)").disabled(true),
-                    MenuItem::new("delete", "削除(&D)").disabled(true),
-                    MenuItem::new("rename", "名前の変更(&M)").disabled(true),
+                    MenuItem::new("delete", "削除(&D)").disabled(!has_real_selection),
+                    MenuItem::new("rename", "名前の変更(&M)").disabled(!has_real_selection),
                     MenuItem::new("properties", "プロパティ(&R)").disabled(!has_selection),
                     MenuItem::separator(),
                     MenuItem::new("close", "閉じる(&C)"),
@@ -1119,9 +1967,9 @@ impl Render for Explorer {
                 vec![
                     MenuItem::new("undo", "元に戻す(&U)").disabled(true),
                     MenuItem::separator(),
-                    MenuItem::new("cut", "切り取り(&T)").disabled(true),
-                    MenuItem::new("copy", "コピー(&C)").disabled(true),
-                    MenuItem::new("paste", "貼り付け(&P)").disabled(true),
+                    MenuItem::new("cut", "切り取り(&T)").disabled(!has_real_selection),
+                    MenuItem::new("copy", "コピー(&C)").disabled(!has_real_selection),
+                    MenuItem::new("paste", "貼り付け(&P)").disabled(!can_paste),
                     MenuItem::separator(),
                     MenuItem::new("select-all", "すべて選択(&A)"),
                     MenuItem::new("invert", "選択の切り替え(&I)"),
@@ -1176,11 +2024,34 @@ impl Render for Explorer {
             ),
         ];
 
+        let cut_paths: Vec<PathBuf> = match &self.clipboard {
+            Some(clip) if clip.mode == ClipMode::Move => clip.paths.clone(),
+            _ => Vec::new(),
+        };
+        let drop_list_index = self.drag.as_ref().filter(|d| d.active).and_then(|d| {
+            let index = d.target_list?;
+            let entry = self.entries.get(index)?;
+            (index != d.index
+                && entry.is_dir
+                && entry.target.is_none()
+                && !entry.path.as_os_str().is_empty())
+            .then_some(index)
+        });
+        let drop_tree_path = self.drag.as_ref().filter(|d| d.active).and_then(|d| {
+            let path = d.target_tree.clone()?;
+            (path.len() > 1
+                && matches!(
+                    self.tree_root.location_at(&path[1..]),
+                    Some(Location::Folder(_))
+                ))
+            .then_some(path)
+        });
         let items: Vec<ListViewItem> = self
             .entries
             .iter()
-            .map(|e| {
-                ListViewItem::new(e.name.clone())
+            .enumerate()
+            .map(|(i, e)| {
+                let mut item = ListViewItem::new(e.name.clone())
                     .icon(e.icon())
                     .column(if e.is_dir {
                         String::new()
@@ -1189,10 +2060,16 @@ impl Render for Explorer {
                     })
                     .column(e.kind_label())
                     .column(format_time(e.modified))
+                    .dimmed(cut_paths.contains(&e.path))
+                    .drop_target(drop_list_index == Some(i));
+                if self.renaming == Some(i) {
+                    item = item.edit_input(self.rename_input.clone());
+                }
+                item
             })
             .collect();
 
-        let tree_nodes = vec![self.tree_root.to_tree_node()];
+        let tree_nodes = vec![self.tree_root.to_tree_node(&[0], drop_tree_path.as_deref())];
         let address_items: Vec<(String, IconKind)> = self
             .address_history
             .iter()
@@ -1241,14 +2118,24 @@ impl Render for Explorer {
         let weak_back_menu = weak.clone();
         let weak_forward_menu = weak.clone();
         let weak_view_menu = weak.clone();
+        let weak_drag_start = weak.clone();
+        let weak_list_hover = weak.clone();
+        let weak_tree_hover = weak.clone();
+        let weak_root_move = weak.clone();
+        let weak_root_up = weak.clone();
 
         let list_view = ContextMenu::new("ctx", scheme)
             .items(vec![
                 MenuItem::new("open", "開く(&O)").disabled(!has_selection),
                 MenuItem::separator(),
-                MenuItem::new("rename", "名前の変更(&M)").disabled(true),
-                MenuItem::new("delete", "削除(&D)").disabled(!has_selection),
+                MenuItem::new("cut", "切り取り(&T)").disabled(!has_real_selection),
+                MenuItem::new("copy", "コピー(&C)").disabled(!has_real_selection),
+                MenuItem::new("paste", "貼り付け(&P)").disabled(!can_paste),
                 MenuItem::separator(),
+                MenuItem::new("rename", "名前の変更(&M)").disabled(!has_real_selection),
+                MenuItem::new("delete", "削除(&D)").disabled(!has_real_selection),
+                MenuItem::separator(),
+                MenuItem::new("new-folder", "新しいフォルダ(&N)").disabled(!in_folder),
                 MenuItem::new("refresh", "最新の情報に更新(&E)"),
                 MenuItem::new("properties", "プロパティ(&R)").disabled(!has_selection),
             ])
@@ -1259,7 +2146,16 @@ impl Render for Explorer {
                             this.activate(i, window, cx);
                         }
                     }
-                    "delete" => this.read_only_notice(cx),
+                    "cut" => this.copy_selected(ClipMode::Move, cx),
+                    "copy" => this.copy_selected(ClipMode::Copy, cx),
+                    "paste" => this.paste(window, cx),
+                    "rename" => {
+                        if let Some(i) = this.selected {
+                            this.begin_rename(i, window, cx);
+                        }
+                    }
+                    "delete" => this.request_delete(cx),
+                    "new-folder" => this.new_folder(window, cx),
                     "refresh" => this.refresh(window, cx),
                     "properties" => {
                         if let Some(entry) =
@@ -1274,6 +2170,7 @@ impl Render for Explorer {
             })
             .child(
                 ListView::new("files", scheme)
+                    .focus_handle(self.list_focus.clone())
                     .items(items)
                     .mode(self.mode)
                     .selected(self.selected)
@@ -1288,8 +2185,48 @@ impl Render for Explorer {
                     .show_selection_always(true)
                     .always_scrollbars(true)
                     .height(content_h)
-                    .on_select(move |i, _, cx| {
+                    .drag_active(drag_active)
+                    .on_drag_start(move |i, position, modifiers, _, cx| {
+                        let _ = weak_drag_start.update(cx, |this, cx| {
+                            let real = this.entries.get(i).is_some_and(|e| {
+                                e.target.is_none() && !e.path.as_os_str().is_empty()
+                            }) && matches!(this.location, Location::Folder(_));
+                            if real
+                                && this.renaming.is_none()
+                                && matches!(this.dialog, Dialog::None)
+                            {
+                                let pos = (f32::from(position.x), f32::from(position.y));
+                                this.drag = Some(DragState {
+                                    index: i,
+                                    start: pos,
+                                    pos,
+                                    active: false,
+                                    copy: modifiers.control,
+                                    target_list: None,
+                                    target_tree: None,
+                                });
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .on_drop_hover(move |index, position, modifiers, _, cx| {
+                        let _ = weak_list_hover.update(cx, |this, cx| {
+                            if let Some(drag) = &mut this.drag {
+                                drag.pos = (f32::from(position.x), f32::from(position.y));
+                                drag.copy = modifiers.control;
+                                drag.target_list = index;
+                                drag.target_tree = None;
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .on_select(move |i, window, cx| {
                         let _ = weak_list.update(cx, |this, cx| {
+                            // Clicking another item commits a rename
+                            // in progress, like Explorer.
+                            if this.renaming.is_some_and(|r| r != i) {
+                                this.commit_rename(window, cx);
+                            }
                             this.selected = Some(i);
                             cx.notify();
                         });
@@ -1365,6 +2302,21 @@ impl Render for Explorer {
                                         .show_selection_always(true)
                                         .always_scrollbars(true)
                                         .height(content_h - 20.0)
+                                        .drag_active(drag_active)
+                                        .on_drop_hover(move |path, position, modifiers, _, cx| {
+                                            let _ = weak_tree_hover.update(cx, |this, cx| {
+                                                if let Some(drag) = &mut this.drag {
+                                                    drag.pos = (
+                                                        f32::from(position.x),
+                                                        f32::from(position.y),
+                                                    );
+                                                    drag.copy = modifiers.control;
+                                                    drag.target_tree = path;
+                                                    drag.target_list = None;
+                                                    cx.notify();
+                                                }
+                                            });
+                                        })
                                         .on_select(move |path, window, cx| {
                                             let _ = weak_tree.update(cx, |this, cx| {
                                                 this.tree_selected = Some(path.clone());
@@ -1422,6 +2374,16 @@ impl Render for Explorer {
                                             this.activate(i, window, cx);
                                         }
                                     }
+                                    "new-folder" => this.new_folder(window, cx),
+                                    "delete" => this.request_delete(cx),
+                                    "rename" => {
+                                        if let Some(i) = this.selected {
+                                            this.begin_rename(i, window, cx);
+                                        }
+                                    }
+                                    "cut" => this.copy_selected(ClipMode::Move, cx),
+                                    "copy" => this.copy_selected(ClipMode::Copy, cx),
+                                    "paste" => this.paste(window, cx),
                                     "properties" => {
                                         if let Some(entry) = this
                                             .selected
@@ -1501,7 +2463,7 @@ impl Render for Explorer {
                                     "help-topics" => {
                                         this.dialog = Dialog::Message {
                                             title: "ヘルプ".to_string(),
-                                            body: "フォルダをダブルクリックで開きます。\nアドレスバーにパスを入力して Enter でも移動できます。"
+                                            body: "フォルダをダブルクリックで開きます。\nアドレスバーにパスを入力して Enter でも移動できます。\n\nCtrl+C/X/V: コピー/切り取り/貼り付け\nF2: 名前の変更、Delete: ごみ箱へ移動\nドラッグ: 移動 (Ctrl でコピー、Esc で取消)"
                                                 .to_string(),
                                         };
                                         cx.notify();
@@ -1579,8 +2541,8 @@ impl Render for Explorer {
                                 "切り取り",
                                 IconKind::Cut,
                                 56.0,
-                                true,
-                                |this, _, cx| this.read_only_notice(cx),
+                                !has_real_selection,
+                                |this, _, cx| this.copy_selected(ClipMode::Move, cx),
                             ))
                             .child(self.tool_button(
                                 &weak,
@@ -1588,8 +2550,8 @@ impl Render for Explorer {
                                 "コピー",
                                 IconKind::Copy,
                                 48.0,
-                                true,
-                                |this, _, cx| this.read_only_notice(cx),
+                                !has_real_selection,
+                                |this, _, cx| this.copy_selected(ClipMode::Copy, cx),
                             ))
                             .child(self.tool_button(
                                 &weak,
@@ -1597,8 +2559,8 @@ impl Render for Explorer {
                                 "貼り付け",
                                 IconKind::Paste,
                                 56.0,
-                                true,
-                                |this, _, cx| this.read_only_notice(cx),
+                                !can_paste,
+                                |this, window, cx| this.paste(window, cx),
                             ))
                             .child(ToolSeparator::new(scheme))
                             .child(self.tool_button(
@@ -1608,7 +2570,7 @@ impl Render for Explorer {
                                 IconKind::Undo,
                                 64.0,
                                 true,
-                                |this, _, cx| this.read_only_notice(cx),
+                                |_, _, _| {},
                             ))
                             .child(ToolSeparator::new(scheme))
                             .child(self.tool_button(
@@ -1617,8 +2579,8 @@ impl Render for Explorer {
                                 "削除",
                                 IconKind::Delete,
                                 48.0,
-                                !has_selection,
-                                |this, _, cx| this.read_only_notice(cx),
+                                !has_real_selection,
+                                |this, _, cx| this.request_delete(cx),
                             ))
                             .child(self.tool_button(
                                 &weak,
@@ -1715,21 +2677,85 @@ impl Render for Explorer {
                     .pb(px(2.0))
                     .on_key_down(move |event, window, cx| {
                         let ks = &event.keystroke;
-                        let key = ks.key.as_str();
-                        let handled = (key == "backspace" && !ks.modifiers.control)
-                            || (key == "left" && ks.modifiers.alt)
-                            || key == "f5";
-                        if !handled {
-                            return;
+                        let key = ks.key.clone();
+                        let (ctrl, alt) = (ks.modifiers.control, ks.modifiers.alt);
+                        let handled = weak_keys
+                            .update(cx, |this, cx| {
+                                // A dialog is up: Enter confirms it,
+                                // Esc (intercept) cancels; other keys
+                                // must not reach file operations.
+                                if !matches!(this.dialog, Dialog::None) {
+                                    if key == "enter" {
+                                        match std::mem::replace(
+                                            &mut this.dialog,
+                                            Dialog::None,
+                                        ) {
+                                            Dialog::ConfirmDelete(entry) => {
+                                                this.perform_delete(entry, window, cx)
+                                            }
+                                            Dialog::ConfirmOverwrite {
+                                                sources,
+                                                dest,
+                                                mode,
+                                                ..
+                                            } => this.perform_transfer(
+                                                sources, dest, mode, window, cx,
+                                            ),
+                                            _ => cx.notify(),
+                                        }
+                                        return true;
+                                    }
+                                    return false;
+                                }
+                                // The rename editor owns its keys.
+                                if this.renaming.is_some() {
+                                    return false;
+                                }
+                                match (key.as_str(), ctrl, alt) {
+                                    ("c", true, _) => {
+                                        this.copy_selected(ClipMode::Copy, cx)
+                                    }
+                                    ("x", true, _) => {
+                                        this.copy_selected(ClipMode::Move, cx)
+                                    }
+                                    ("v", true, _) => this.paste(window, cx),
+                                    ("a", true, _) => {
+                                        this.selected =
+                                            (!this.entries.is_empty()).then_some(0);
+                                        cx.notify();
+                                    }
+                                    ("f2", false, false) => {
+                                        if let Some(i) = this.selected {
+                                            this.begin_rename(i, window, cx);
+                                        }
+                                    }
+                                    ("delete", false, false) => this.request_delete(cx),
+                                    ("escape", false, false) => {
+                                        if this.drag.take().is_some() {
+                                            cx.notify();
+                                        } else if matches!(
+                                            &this.clipboard,
+                                            Some(clip) if clip.mode == ClipMode::Move
+                                        ) {
+                                            this.clipboard = None;
+                                            cx.notify();
+                                        } else {
+                                            return false;
+                                        }
+                                    }
+                                    ("f5", false, false) => this.refresh(window, cx),
+                                    ("backspace", false, false) => {
+                                        this.go_back_steps(1, window, cx)
+                                    }
+                                    ("left", _, true) => this.go_back_steps(1, window, cx),
+                                    _ => return false,
+                                }
+                                true
+                            })
+                            .unwrap_or(false);
+                        if handled {
+                            cx.stop_propagation();
                         }
-                        let _ = weak_keys.update(cx, |this, cx| {
-                            if key == "f5" {
-                                this.refresh(window, cx);
-                            } else {
-                                this.go_back_steps(1, window, cx);
-                            }
-                        });
-                        cx.stop_propagation();
                     })
                     .child(content),
             )
@@ -1752,7 +2778,39 @@ impl Render for Explorer {
         div()
             .relative()
             .size_full()
+            .on_mouse_move(move |event, _, cx| {
+                let _ = weak_root_move.update(cx, |this, cx| {
+                    if let Some(drag) = &mut this.drag {
+                        drag.pos = (f32::from(event.position.x), f32::from(event.position.y));
+                        drag.copy = event.modifiers.control;
+                        if !drag.active {
+                            let dx = drag.pos.0 - drag.start.0;
+                            let dy = drag.pos.1 - drag.start.1;
+                            if dx * dx + dy * dy > 16.0 {
+                                drag.active = true;
+                            }
+                        } else {
+                            // Over neither list nor tree item (those
+                            // report through on_drop_hover and stop
+                            // propagation): no drop target here.
+                            drag.target_list = None;
+                            drag.target_tree = None;
+                        }
+                        if drag.active {
+                            cx.notify();
+                        }
+                    }
+                });
+            })
+            .on_mouse_up(MouseButton::Left, move |_, window, cx| {
+                let _ = weak_root_up.update(cx, |this, cx| {
+                    if this.drag.is_some() {
+                        this.finish_drag(window, cx);
+                    }
+                });
+            })
             .child(root)
+            .children(self.drag_ghost())
             .children(self.dialog_overlay(&weak))
     }
 }
@@ -1785,4 +2843,78 @@ fn main() {
         })
         .detach();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("gpui98-explorer-test-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn unique_names_follow_win98() {
+        let dir = temp_dir("names");
+        assert_eq!(unique_copy_name(&dir, "a.txt"), "コピー ～ a.txt");
+        std::fs::write(dir.join("コピー ～ a.txt"), b"x").unwrap();
+        assert_eq!(unique_copy_name(&dir, "a.txt"), "コピー (2) ～ a.txt");
+        assert_eq!(unique_new_folder_name(&dir), "新しいフォルダ");
+        std::fs::create_dir(dir.join("新しいフォルダ")).unwrap();
+        assert_eq!(unique_new_folder_name(&dir), "新しいフォルダ (2)");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn validate_name_rejects_separators() {
+        assert!(validate_name("  report.txt ").is_ok());
+        assert!(validate_name("").is_err());
+        assert!(validate_name("..").is_err());
+        assert!(validate_name("a/b").is_err());
+        assert!(validate_name("a\\b").is_err());
+        assert!(validate_name("a:b").is_err());
+    }
+
+    #[test]
+    fn copy_and_move_recursive() {
+        let dir = temp_dir("copy");
+        let src = dir.join("src");
+        std::fs::create_dir_all(src.join("sub")).unwrap();
+        std::fs::write(src.join("sub/file.txt"), b"hello").unwrap();
+        let dst = dir.join("dst");
+        copy_recursive(&src, &dst).unwrap();
+        assert_eq!(std::fs::read(dst.join("sub/file.txt")).unwrap(), b"hello");
+        // Merge into an existing folder, replacing files.
+        std::fs::write(src.join("sub/file.txt"), b"world").unwrap();
+        copy_recursive(&src, &dst).unwrap();
+        assert_eq!(std::fs::read(dst.join("sub/file.txt")).unwrap(), b"world");
+        let moved = dir.join("moved");
+        move_path(&dst, &moved).unwrap();
+        assert!(!dst.exists());
+        assert!(moved.join("sub/file.txt").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn trash_into_writes_info_and_moves() {
+        let dir = temp_dir("trash");
+        let victim = dir.join("victim.txt");
+        std::fs::write(&victim, b"bye").unwrap();
+        let trash = dir.join("Trash");
+        trash_into(&trash, &victim).unwrap();
+        assert!(!victim.exists());
+        assert!(trash.join("files/victim.txt").exists());
+        let info = std::fs::read_to_string(trash.join("info/victim.txt.trashinfo")).unwrap();
+        assert!(info.contains("Path="));
+        assert!(info.contains("DeletionDate="));
+        // A second file with the same name gets a free slot.
+        std::fs::write(&victim, b"bye2").unwrap();
+        trash_into(&trash, &victim).unwrap();
+        assert!(trash.join("files/victim.txt (2)").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

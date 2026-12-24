@@ -36,7 +36,7 @@ Fonts are out of scope (grayscale similar-font stack, see `docs/font.md`).
 |---|---|---|---|---|---|
 | 1 | Title format | `エクスプローラ - Windows 98 (C:)` / `Exploring - Hurricane (C:)` | `explorer-demo - エクスプローラ` (reversed) | `エクスプローラ - <name>`, drive root `<name> (C:)` | capture |
 | 2 | Caption icon | 16px Explorer icon left of title | none | `ClassicWindow::icon()` + own `IconKind::Explorer` (folder + magnifier) | capture |
-| 3 | Menus | ファイル 編集 表示 移動 お気に入り ツール ヘルプ (7) | 4 menus | all 7; working items work, mutating items disabled (read-only sample) | click test / capture |
+| 3 | Menus | ファイル 編集 表示 移動 お気に入り ツール ヘルプ (7) | 4 menus | all 7; working items work incl. cut/copy/paste/delete/rename/new folder | click test / capture |
 | 4 | Menu-band right box | IE logo box (MS asset) | none | own emblem only: dark sunken box with our Explorer folder+magnifier icon, no MS artwork | capture |
 | 5 | Rebar bands | menu / toolbar / address are bands with left gripper + etched line under | flat rows, toolbar top white line | `RebarBand` (height builder) around each; toolbar etched bottom | capture |
 | 6 | Toolbar size | large icons ~24, label below, button ~48-64 wide, ~42 high | 16px icons, ~32 high | `large_icon(true)`, width builder, 42 high | capture + measure |
@@ -75,8 +75,12 @@ Fonts are out of scope (grayscale similar-font stack, see `docs/font.md`).
 - Sort arrow: det1 shows none on the Name header (Win98 header control);
   we keep a small arrow for the current sort because it communicates state
   and later Windows shows it. Flagged here as a deliberate deviation.
-- Mutating operations (cut/copy/paste/delete/rename/undo) stay disabled:
-  the sample is read-only by design.
+- File operations are real (copy/cut/paste, inline rename, new folder,
+  recycle-bin/trash delete after confirmation, drag-and-drop move with
+  Ctrl-copy); undo, multi-selection and shortcut creation stay absent.
+  The file clipboard is internal-first; OS file-clipboard read works
+  where GPUI supports it (Windows CF_HDROP), write of file paths is a
+  no-op in GPUI's Windows clipboard.
 
 ## Verification (2026-12-24, Linux Xvfb captures + xdotool clicks)
 

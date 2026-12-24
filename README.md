@@ -89,14 +89,17 @@ underline the key automatically.
 
 ```sh
 cargo run --example gallery                  # every control, paged
-cargo run --example explorer -- [start-dir]  # read-only Explorer clone
+cargo run --example explorer -- [start-dir]  # working Explorer clone
 ```
 
 The gallery pages through the whole inventory (core, comctl32,
 extended, dialogs, shell, schemes, date controls); the Explorer sample
-is a read-only file browser with tree, four view modes, address bar,
-history, and context menus. The sample UI is in Japanese, as in the
-screenshots above.
+is a working file browser with tree, four view modes, address bar,
+history, and context menus: copy/cut/paste (Ctrl+C/X/V), inline
+rename (F2), new folder, delete to the recycle bin/trash after
+confirmation, and drag-and-drop onto tree or list folders (move,
+Ctrl for copy) all operate on real files. The sample UI is in
+Japanese, as in the screenshots above.
 
 ### Text rendering
 
@@ -137,8 +140,13 @@ the downstream snippet.
   Header, no drag redocking in Dock, MDI minimize/maximize are
   callbacks only); each is listed in
   [docs/controls.md](docs/controls.md).
-- The Explorer sample is read-only by design: mutating operations stay
-  disabled.
+- The Explorer sample performs real file operations (above), but has
+  no undo, no multi-selection, and no shortcut creation. Its file
+  clipboard is internal-first: files copied in the OS file manager
+  paste in where GPUI supports reading them (Windows CF_HDROP read
+  works), but GPUI's Windows clipboard ignores file paths on write,
+  so copying from the sample *to* Explorer does not work on Windows
+  yet.
 
 ## Credits
 

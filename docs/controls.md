@@ -45,8 +45,8 @@ Common Controls (comctl32) of the Windows 98 era, and the Win98 shell.
 | StatusBar (panels, size grip) | impl | size_grip diagonal ridges (13x13 corner), panel_icon zone panel |
 | TabControl (property sheet) | impl | multi-row via tabs_per_row, selected row next to page |
 | ProgressBar (segmented blocks) | impl | smooth style via .smooth(true) |
-| TreeView (dotted lines, +/- boxes) | impl | keyboard, icons, virtualized rows, wheel+scrollbar, show_selection_always, always_scrollbars (h-scroll), root_box(false) |
-| ListView (icon/small/list/details) | impl | 4 modes, header sort callback + controlled sort, column_alignments, label-only selection, show_selection_always, always_scrollbars, type-ahead, virtualized |
+| TreeView (dotted lines, +/- boxes) | impl | keyboard, icons, virtualized rows, wheel+scrollbar, show_selection_always, always_scrollbars (h-scroll), root_box(false), drag drop-target highlight + on_drop_hover |
+| ListView (icon/small/list/details) | impl | 4 modes, header sort callback + controlled sort, column_alignments, label-only selection, show_selection_always, always_scrollbars, type-ahead, virtualized, on_drag_start/on_drop_hover, dimmed/drop_target/edit_input items |
 | Header control | impl | standalone, sort arrow, pressed bevel; no column drag-resize |
 | TrackBar / Slider (ticks) | impl | pointer thumb, tick snap, drag with pointer capture + keyboard |
 | UpDown / SpinBox (NumericUpDown, ButtonSpinner) | impl | type-to-edit, spin buttons; no press-and-hold repeat |
