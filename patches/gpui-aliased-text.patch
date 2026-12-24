@@ -1,0 +1,149 @@
+# gpui 0.3.0: TextRenderingMode::Aliased (gpui-98)
+# Threshold glyph coverage to a 1-bit mask at the single common
+# rasterize point, snap glyph origins to whole device pixels.
+# Apply with: patch -p1 < gpui-aliased-text.patch  (inside a gpui 0.3.0 checkout)
+--- a/src/platform.rs
++++ b/src/platform.rs
+@@ -3156,6 +3156,13 @@
+     Subpixel,
+     /// Use grayscale text rendering.
+     Grayscale,
++    /// Use aliased (antialiasing-off) text rendering: glyph coverage is
++    /// thresholded to a 1-bit mask and glyph origins snap to whole
++    /// device pixels, reproducing bitmap-font rendering.
++    ///
++    /// gpui-98 patch: not present in upstream gpui 0.3.0. See
++    /// `patches/gpui-aliased-text.patch` in the gpui-98 repository.
++    Aliased,
+ }
+ 
+ /// The options that can be configured for a file dialog prompt
+@@ -4079,6 +4086,7 @@
+             is_emoji: false,
+             subpixel_rendering: false,
+             dilation: 0,
++            aliased: false,
+         });
+ 
+         state.get_or_insert_with(image.clone(), &mut build_tile)?;
+--- a/src/text_system.rs
++++ b/src/text_system.rs
+@@ -555,8 +555,19 @@
+         params: &RenderGlyphParams,
+         raster_bounds: Bounds<DevicePixels>,
+     ) -> Result<(Size<DevicePixels>, Vec<u8>)> {
+-        self.platform_text_system
+-            .rasterize_glyph(params, raster_bounds)
++        let (size, mut bytes) = self
++            .platform_text_system
++            .rasterize_glyph(params, raster_bounds)?;
++        // gpui-98 patch: every platform backend returns a coverage
++        // alpha mask here (1 byte/px grayscale; subpixel and emoji are
++        // excluded), so thresholding at this single common point gives
++        // aliased 1-bit glyphs on Windows, Linux, and macOS alike.
++        if params.aliased && !params.is_emoji && !params.subpixel_rendering {
++            for byte in &mut bytes {
++                *byte = if *byte >= 128 { 255 } else { 0 };
++            }
++        }
++        Ok((size, bytes))
+     }
+ 
+     /// Returns the dilation level to use for a glyph painted in the given color.
+@@ -1228,6 +1239,10 @@
+     pub is_emoji: bool,
+     pub subpixel_rendering: bool,
+     pub dilation: u8,
++    /// gpui-98 patch: threshold coverage to a 1-bit mask
++    /// (`TextRenderingMode::Aliased`). Part of the cache key so
++    /// switching modes never reuses a grayscale tile.
++    pub aliased: bool,
+ }
+ 
+ impl Eq for RenderGlyphParams {}
+@@ -1242,6 +1257,7 @@
+         self.is_emoji.hash(state);
+         self.subpixel_rendering.hash(state);
+         self.dilation.hash(state);
++        self.aliased.hash(state);
+     }
+ }
+ 
+--- a/src/window.rs
++++ b/src/window.rs
+@@ -5683,19 +5683,35 @@
+         let scale_factor = self.scale_factor();
+         let glyph_origin = origin.scale(scale_factor);
+ 
+-        let quantized_origin = Point::new(
+-            round_half_toward_zero(glyph_origin.x.0 * SUBPIXEL_VARIANTS_X as f32)
+-                / SUBPIXEL_VARIANTS_X as f32,
+-            round_half_toward_zero(glyph_origin.y.0 * SUBPIXEL_VARIANTS_Y as f32)
+-                / SUBPIXEL_VARIANTS_Y as f32,
+-        );
++        // gpui-98 patch: aliased mode snaps glyph origins to whole
++        // device pixels (bitmap fonts have no fractional positions)
++        // and disables macOS glyph dilation.
++        let aliased = self.text_rendering_mode.get() == TextRenderingMode::Aliased;
++        let quantized_origin = if aliased {
++            Point::new(
++                round_half_toward_zero(glyph_origin.x.0),
++                round_half_toward_zero(glyph_origin.y.0),
++            )
++        } else {
++            Point::new(
++                round_half_toward_zero(glyph_origin.x.0 * SUBPIXEL_VARIANTS_X as f32)
++                    / SUBPIXEL_VARIANTS_X as f32,
++                round_half_toward_zero(glyph_origin.y.0 * SUBPIXEL_VARIANTS_Y as f32)
++                    / SUBPIXEL_VARIANTS_Y as f32,
++            )
++        };
+         let subpixel_variant = Point::new(
+             (quantized_origin.x.fract() * SUBPIXEL_VARIANTS_X as f32) as u8,
+             (quantized_origin.y.fract() * SUBPIXEL_VARIANTS_Y as f32) as u8,
+         );
+         let integer_origin = quantized_origin.map(|c| ScaledPixels(c.trunc()));
+-        let subpixel_rendering = self.should_use_subpixel_rendering(font_id, font_size);
+-        let dilation = self.text_system().glyph_dilation_for_color(color);
++        let subpixel_rendering =
++            !aliased && self.should_use_subpixel_rendering(font_id, font_size);
++        let dilation = if aliased {
++            0
++        } else {
++            self.text_system().glyph_dilation_for_color(color)
++        };
+         let params = RenderGlyphParams {
+             font_id,
+             glyph_id,
+@@ -5705,6 +5721,7 @@
+             is_emoji: false,
+             subpixel_rendering,
+             dilation,
++            aliased,
+         };
+ 
+         let (raster_bounds, tile) =
+@@ -5792,6 +5809,7 @@
+             is_emoji: true,
+             subpixel_rendering: false,
+             dilation: 0,
++            aliased: false,
+         };
+ 
+         let (raster_bounds, tile) =
+@@ -9790,6 +9808,7 @@
+             is_emoji: false,
+             subpixel_rendering: false,
+             dilation: 0,
++            aliased: false,
+         };
+         let empty_glyph = RenderGlyphParams {
+             glyph_id: GlyphId(0),
+@@ -12047,6 +12066,7 @@
+             is_emoji: false,
+             subpixel_rendering: false,
+             dilation: 0,
++            aliased: false,
+         });
+         let stale_svg = AtlasKey::Svg(RenderSvgParams {
+             path: SharedString::from("icons/test.svg"),

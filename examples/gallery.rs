@@ -1940,6 +1940,11 @@ impl Gallery {
 fn main() {
     gpui_98::application().run(|cx| {
         gpui_98::init(cx);
+        // A/B capture aid: GPUI98_GRAYSCALE=1 forces the pre-patch
+        // grayscale rendering in the same binary/scene.
+        if std::env::var_os("GPUI98_GRAYSCALE").is_some() {
+            cx.set_text_rendering_mode(gpui_98::kit::TextRenderingMode::Grayscale);
+        }
         let bounds = Bounds::new(point(px(80.0), px(60.0)), size(px(760.0), px(470.0)));
         let options = gpui_98::kit::WindowOptions {
             window_bounds: Some(gpui_98::kit::WindowBounds::Windowed(bounds)),

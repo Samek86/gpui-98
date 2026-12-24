@@ -60,8 +60,14 @@ underline the key automatically.
 Run the gallery:
 
 ```sh
-cargo run --example gallery
+cargo run --example gallery --features aliased-text
 ```
+
+The `aliased-text` feature renders text the Windows 98 way: 1-bit
+glyph masks, no antialiasing, including typed input text. It needs a
+small patch to GPUI (`patches/gpui-aliased-text.patch`, vendored for
+this repository's builds); downstream apps add the same
+`[patch.crates-io]` entry to their workspace. See `docs/font.md`.
 
 ## Design rules
 

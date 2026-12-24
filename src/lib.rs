@@ -114,10 +114,16 @@ pub fn application() -> gpui_kit::Application {
 
 /// Initialize gpui-base infrastructure and classic text rendering.
 ///
-/// GPUI has no antialiasing-off mode; grayscale is the closest to the
-/// aliased bitmap-font look (see `docs/font.md`).
+/// With the `aliased-text` feature (and the gpui patch it requires,
+/// see `docs/font.md`) text renders aliased: 1-bit glyph masks on
+/// integer origins, the Windows 98 bitmap-font texture, including
+/// text typed into inputs. Without the feature, grayscale rendering
+/// is the closest stock GPUI gets.
 pub fn init(cx: &mut gpui_kit::App) {
     gpui_kit::base::init(cx);
+    #[cfg(feature = "aliased-text")]
+    cx.set_text_rendering_mode(gpui_kit::TextRenderingMode::Aliased);
+    #[cfg(not(feature = "aliased-text"))]
     cx.set_text_rendering_mode(gpui_kit::TextRenderingMode::Grayscale);
 }
 

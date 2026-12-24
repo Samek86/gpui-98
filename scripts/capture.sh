@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 OUT="${1:-captures/gallery.png}"
 PAGE="${2:-0}"
 export PATH="$HOME/.cargo/bin:$PATH"
-cargo build --example gallery
+cargo build --example gallery --features aliased-text
 Xvfb :99 -screen 0 900x720x24 &
 XVFB=$!
 sleep 1

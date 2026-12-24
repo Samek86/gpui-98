@@ -7,6 +7,9 @@ description = "A Windows 98 UI kit for GPUI: pixel bevels, classic controls, and
 repository = "https://github.com/Samek86/gpui-98"
 keywords = ["gpui", "gui", "windows-98", "retro", "desktop"]
 categories = ["gui"]
+# vendor/ is a patched copy of gpui 0.3.0 (Apache-2.0), not part of
+# this crate's published source.
+exclude = ["vendor/**", "captures/**"]
 
 [features]
 default = ["shell", "datagrid", "colorpicker", "dock"]
@@ -14,11 +17,29 @@ shell = []
 datagrid = []
 colorpicker = []
 dock = []
+# Aliased (AA-off, 1-bit) text: the Windows 98 bitmap-font texture.
+# Requires the gpui patch in patches/gpui-aliased-text.patch (vendored
+# under vendor/gpui for this repository's own builds). Downstream
+# applications must add the same [patch.crates-io] entry to their own
+# workspace Cargo.toml; a patch declared here does not propagate to
+# crates.io consumers. Without the patch this feature does not
+# compile, by design. See docs/font.md.
+aliased-text = []
 
 [dependencies]
 # gpui-base primitives + GPUI itself, without the styled gpui-component
 # layer or its assets: gpui-98 owns the whole presentation.
 gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "x11"] }
+
+# Adds TextRenderingMode::Aliased to gpui 0.3.0 (thresholded 1-bit
+# glyph masks, integer glyph origins). Applies to builds of this
+# repository only; see docs/font.md for the downstream snippet.
+[patch.crates-io]
+gpui = { path = "vendor/gpui" }
+
+[[example]]
+name = "gallery"
+required-features = ["aliased-text"]
 
 [profile.release]
 strip = "symbols"

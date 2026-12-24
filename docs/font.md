@@ -1,8 +1,10 @@
-# Font identity spike (2026-12-24)
+# Font identity: aliased text (2026-12-24)
 
-Requirement: the inner font must be identical to Windows 98. Honest
-result: **full identity is not achievable today**; below is what is
-identical, what is close, and the paths to close the gap.
+Requirement: the inner font must be identical to Windows 98, including
+the bitmap texture — 1-bit glyph edges, no antialiasing. That texture
+is now achieved and pixel-measured. What remains different is glyph
+*shape* for Latin (Tahoma, not MS Sans Serif) and everything that
+depends on fonts only Windows has. Details below, honestly separated.
 
 ## What Windows 98 actually used
 
@@ -11,52 +13,131 @@ identical, what is close, and the paths to close the gap.
 - Japanese UI: MS UI Gothic 9pt. Korean UI: Gulim 9pt.
 - These are Microsoft fonts; they cannot be bundled or redistributed.
 
-## GPUI limitation
+## The adopted path: patch GPUI's glyph rasterizer
 
-`TextRenderingMode` offers only PlatformDefault / Subpixel / Grayscale.
-There is no aliased (AA-off) mode, so even with the right font file,
-GPUI softens glyph edges. Classic.Avalonia disables AA in Avalonia and
-uses Tahoma; we cannot do the equivalent through GPUI's public API.
+Stock GPUI's `TextRenderingMode` offers only PlatformDefault /
+Subpixel / Grayscale — no AA-off mode. But every platform backend
+(DirectWrite on Windows, cosmic-text/swash on Linux, CoreText on
+macOS) returns a coverage alpha mask through one common point,
+`TextSystem::rasterize_glyph_with_bounds` in the `gpui` crate.
+`patches/gpui-aliased-text.patch` (149 lines, 3 files) adds:
 
-## Candidate Latin fonts
+- `TextRenderingMode::Aliased` (`src/platform.rs`)
+- an `aliased` flag on `RenderGlyphParams`, part of the atlas cache
+  key so mode switches never reuse a grayscale tile, and thresholding
+  of the coverage mask at 50% (`>= 128` → 255, else 0) at the common
+  rasterize point, emoji and subpixel excluded
+  (`src/text_system.rs`)
+- integer glyph-origin snapping and dilation off in aliased mode
+  (`src/window.rs`, `paint_glyph`)
 
-| Font | License | Coverage | Finding |
-|---|---|---|---|
-| W95FA (Alina Sava) | SIL OFL 1.1 | Latin, 167 chars, no bold | Outline recreation; designed on a larger grid. At 11px with alpha thresholding glyphs break up (see captures/font-spike.png); at 16px thresholded it looks right but is too big for 11px UI. With AA at 11px it is close in shape but soft. |
-| "MS Sans Serif" by lou (98.css) | CC BY-SA 3.0 | Latin, regular+bold | Drawn on an 11px grid, so thresholding works; this is what 98.css ships. Share-alike applies to the font files: bundling is possible as a separate attributed asset, but it is not MIT/Apache-clean for a crate. |
-| Tahoma (system) | Microsoft, not bundled | full | Present on Windows/macOS, absent on Linux. Classic.Avalonia's choice. Shape differs from MS Sans Serif (it is the XP-era font). |
-| MS UI Gothic / Gulim (system) | Microsoft, not bundled | JP / KR | **The actual Win98 JP/KR UI fonts**, present on Windows by name. On Windows, Japanese/Korean text can be the real font; only AA softening differs. |
+Because the threshold sits below GPUI's whole text system, **typed
+text in gpui-base `Input` is aliased too** — labels and editing share
+one texture, which no label-only renderer can do.
 
-## Rendering paths compared
+Enable it with the `aliased-text` cargo feature; `gpui_98::init`
+then selects `TextRenderingMode::Aliased`. The feature requires the
+patch: this repository vendors a trimmed, patched gpui 0.3.0 under
+`vendor/gpui` (Apache-2.0, see `vendor/README.md`) and points
+`[patch.crates-io]` at it, so repository builds work as-is.
 
-1. **System font by name + Grayscale (MVP choice).** On Windows:
-   MS UI Gothic for Japanese, Gulim for Korean, Tahoma for Latin.
-   Glyph shapes for JP/KR are the genuine article; edges are
-   grayscale-softened instead of aliased. On Linux all fall back to
-   system sans (capture machine has no Tahoma), so Linux captures
-   cannot verify font identity.
-2. **Custom glyph rasterizer (ab_glyph/fontdue + alpha threshold)**
-   for static labels/buttons, painting glyph quads from an atlas.
-   Works only with an 11px-grid font (lou's, CC BY-SA) — W95FA breaks
-   at 11px as measured. Conflicts: gpui-base `Input` editing uses
-   GPUI's text system, so typed text would render soft while labels
-   render aliased; caret/selection metrics would diverge. Viable as
-   an opt-in `bitmap-font` feature for static text later.
-3. **DirectWrite aliased mode on Windows.** GPUI's Windows backend
-   could request `D2D1_TEXT_ANTIALIAS_MODE_ALIASED`, but
-   `TextRenderingMode` has no such variant; needs a GPUI patch or
-   upstream PR. This is the only path to truly identical rendering
-   with system fonts, Windows-only.
+### The crates.io caveat (documented opt-in)
 
-## What we claim, and what we do not
+A `[patch]` section does not propagate to dependents. If gpui-98 is
+published to crates.io, consumers who enable `aliased-text` must add
+the patch to their own workspace:
 
-- Identical: JP/KR glyph shapes on Windows (real system fonts),
-  sizes/metrics, bevel geometry.
-- Close: Latin shapes via Tahoma; softness from grayscale AA.
-- Not identical: Latin glyph shapes (no MS Sans Serif), aliased
-  pixel edges anywhere, anything font-related on Linux captures.
+```toml
+[patch.crates-io]
+gpui = { path = "vendor/gpui" }  # or a git fork carrying the patch
+```
 
-Next step candidates: (a) GPUI patch/PR for aliased text mode,
-(b) opt-in bitmap-label feature with lou's font under CC BY-SA
-attribution, (c) draw our own 11px Latin bitmap font (large effort,
-derivative-work questions). Decision needed before 0.2.
+Without the patch the feature fails to compile (the `Aliased`
+variant does not exist) — deliberately loud, never silently
+grayscale. The default feature set does not include `aliased-text`,
+so the crate stays publishable and builds stock; the gallery example
+requires the feature. If upstream GPUI gains an aliased mode, the
+vendor copy and patch entry are deleted.
+
+One upstream-visible break: `RenderGlyphParams` gains a field, so
+the one test in `gpui_renderer_wgpu` that constructs it literally
+needs `aliased: false` added. Normal dependency builds are
+unaffected (dependency test code is not compiled).
+
+## Measured result (Linux Xvfb, same scene, same binary)
+
+Gallery page 0 captured with `GPUI98_GRAYSCALE=1` (pre-patch
+rendering) and without (aliased), measured with
+`scripts/measure-gray.py` — intermediate neutral pixels that are not
+classic palette grays (#000000/#808080/#c0c0c0/#dfdfdf/#ffffff):
+
+| Region | Grayscale fringe | Aliased fringe |
+|---|---|---|
+| Menu bar labels | 400 | **0** |
+| Tab labels | 428 | **0** |
+| Check/radio labels | 1247 | **0** |
+| List items (incl. navy selection) | 678 | **0** |
+| TextBox input text | 566 | **0** |
+| OK button | 78 | **0** |
+| Status bar | 255 | **0** |
+
+Captures: `captures/font-gray-before.png`,
+`captures/font-aliased-after.png`, 4x zooms
+`captures/font-*-zoom4x.png`. Glyph shapes stay intact at 11px (no
+W95FA-style breakup) because the system font's own hinted outlines
+are thresholded, not a redrawn recreation. The only remaining
+intermediate grays in the scene are the radio-button circles (120px),
+which are shape rendering, not text.
+
+Windows home-PC verification (real Tahoma + MS UI Gothic, same
+scene and regions, `captures/font-gray-windows.png` →
+`captures/font-aliased-windows.png`, 4x zooms alongside): fringe
+287/249/748/455/408/45/136 (menu/tabs/check-labels/list/input/OK/
+status, total 2328) → **0 in every region**. `cargo test --lib
+--features aliased-text` 36 passed on Windows; the patch also
+applies cleanly with `git apply` to a pristine registry copy of
+gpui 0.3.0 there.
+
+## Paths not adopted
+
+- **Own bitmap label renderer** (ab_glyph/fontdue over runtime system
+  font files, thresholded glyph quads): static text passes through
+  the central `Label` (106 call sites), but list/tree/grid/dialog
+  text is rendered in ~15 other places, and gpui-base `Input` text
+  would stay grayscale — two textures in one window, plus caret and
+  selection metrics to reimplement. Strictly worse than patching the
+  common rasterize point.
+- **lou's "MS Sans Serif" recreation** (98.css): drawn on an 11px
+  grid and thresholds cleanly, but CC BY-SA 3.0 share-alike is not
+  MIT/Apache-clean to bundle in the crate.
+- **W95FA** (OFL 1.1): outline recreation on a larger grid; glyphs
+  break up when thresholded at 11px (measured in the spike,
+  `captures/font-spike.png`).
+- **Drawing our own 11px Latin bitmap font**: large effort and
+  derivative-work questions; unnecessary once system-font outlines
+  threshold cleanly.
+
+## What is identical, what is not
+
+Identical now:
+
+- 1-bit glyph texture everywhere text renders, labels and inputs,
+  integer glyph origins — the Win98 bitmap look, measured 0
+  intermediate-gray pixels in label regions.
+- Japanese/Korean glyph shapes on Windows: MS UI Gothic / Gulim are
+  the actual Win98 UI fonts, used by name from the system.
+- Sizes and metrics (11px UI font, caption/menu 18px, etc.).
+
+Still different:
+
+- Latin glyph *shapes* are Tahoma (XP-era), not MS Sans Serif.
+  Classic.Avalonia makes the same choice; the real font cannot be
+  bundled, and no clean-license 11px recreation exists.
+- Thresholded outlines are not hand-tuned bitmap strikes: at 11px
+  some stems land one pixel heavier or lighter than the original
+  bitmap font would draw them.
+- On Linux/macOS without Tahoma/MS UI Gothic/Gulim installed, glyph
+  shapes are whatever the fallback font provides (texture still
+  1-bit). Linux captures therefore prove texture, not shape.
+- Radio-button circles still antialias (shape quads, not text).
+- Emoji stay color/antialiased by design.
