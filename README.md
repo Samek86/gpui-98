@@ -61,6 +61,7 @@ Run the gallery:
 
 ```sh
 cargo run --example gallery
+cargo run --example explorer -- [start-dir]  # read-only Explorer clone
 ```
 
 Text renders grayscale-antialiased over the classic font stack

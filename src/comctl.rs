@@ -15,6 +15,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::base::Popup;
+use gpui_kit::base::input::{Input, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Anchor, AnyElement, App, AppContext as _, Bounds, ElementId, Entity, IntoElement, MouseButton,
@@ -32,6 +33,9 @@ use crate::metrics;
 use crate::theme::{Rgb, Scheme};
 
 pub type TreeSelectHandler = Rc<dyn Fn(Vec<usize>, &mut Window, &mut App)>;
+/// (path, now_expanded) — fired after every expand/collapse so the
+/// application can lazy-load children on first expansion.
+pub type TreeExpandHandler = Rc<dyn Fn(Vec<usize>, bool, &mut Window, &mut App)>;
 pub type DateHandler = Rc<dyn Fn((i32, u32, u32), &mut Window, &mut App)>;
 type StringHandler = Rc<dyn Fn(String, &mut Window, &mut App)>;
 pub type IntHandler = Rc<dyn Fn(i64, &mut Window, &mut App)>;
@@ -332,6 +336,7 @@ struct TreeState {
     initialized: bool,
     scroll: usize,
     last_selected: Option<Vec<usize>>,
+    scrolled_to_selection: bool,
 }
 
 struct FlatRow {
@@ -472,6 +477,7 @@ pub struct TreeView {
     height: f32,
     disabled: bool,
     on_select: Option<TreeSelectHandler>,
+    on_expand: Option<TreeExpandHandler>,
 }
 
 impl TreeView {
@@ -484,6 +490,7 @@ impl TreeView {
             height: 160.0,
             disabled: false,
             on_select: None,
+            on_expand: None,
         }
     }
     pub fn nodes(mut self, nodes: Vec<TreeNode>) -> Self {
@@ -504,6 +511,17 @@ impl TreeView {
     }
     pub fn on_select(mut self, f: impl Fn(Vec<usize>, &mut Window, &mut App) + 'static) -> Self {
         self.on_select = Some(Rc::new(f));
+        self
+    }
+    /// Called after a node expands or collapses (box click,
+    /// double-click, or keyboard). Use it to lazy-load children:
+    /// give an unloaded node one placeholder child so the + box
+    /// shows, then replace it when this fires with `expanded=true`.
+    pub fn on_expand(
+        mut self,
+        f: impl Fn(Vec<usize>, bool, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_expand = Some(Rc::new(f));
         self
     }
 }
@@ -533,6 +551,15 @@ impl RenderOnce for TreeView {
                 }
                 s.last_selected = self.selected.clone();
             }
+            // A selection set from outside (Explorer navigating)
+            // must be visible: expand its ancestors before flattening.
+            if s.last_selected != self.selected
+                && let Some(path) = &self.selected
+            {
+                for len in 1..path.len() {
+                    s.expanded.insert(path[..len].to_vec());
+                }
+            }
         }
         let expanded_snapshot = state.borrow().expanded.clone();
         let mut rows: Vec<FlatRow> = Vec::new();
@@ -556,6 +583,16 @@ impl RenderOnce for TreeView {
         // wheel scrolling afterwards.
         let scroll = {
             let mut s = state.borrow_mut();
+            if !s.scrolled_to_selection {
+                // First render with a deep selection (Explorer
+                // opening on a nested folder): scroll it into view.
+                s.scrolled_to_selection = true;
+                if let Some(index) = selected_index
+                    && index >= visible
+                {
+                    s.scroll = index + 1 - visible;
+                }
+            }
             if s.last_selected != self.selected {
                 s.last_selected = self.selected.clone();
                 if let Some(index) = selected_index {
@@ -571,6 +608,7 @@ impl RenderOnce for TreeView {
         };
         let max_scroll = total.saturating_sub(visible);
         let on_select = self.on_select;
+        let on_expand = self.on_expand;
 
         // Keyboard handler works off the flattened snapshot.
         let key_rows: Vec<(Vec<usize>, bool, bool)> = rows
@@ -595,6 +633,7 @@ impl RenderOnce for TreeView {
         let key_state = state.clone();
         let key_entity = entity.clone();
         let key_select = on_select.clone();
+        let key_expand = on_expand.clone();
         let key_selected = self.selected.clone();
 
         let row_elements: Vec<AnyElement> = rows
@@ -626,6 +665,7 @@ impl RenderOnce for TreeView {
                         let toggle_entity = entity.clone();
                         let toggle_focus = focus.clone();
                         let toggle_path = row.path.clone();
+                        let toggle_expand = on_expand.clone();
                         segment = segment.child(
                             div()
                                 .id((
@@ -647,13 +687,19 @@ impl RenderOnce for TreeView {
                                 .when(!disabled, |d| {
                                     d.on_mouse_down(MouseButton::Left, move |_, window, cx| {
                                         toggle_focus.focus(window, cx);
-                                        {
+                                        let now_expanded = {
                                             let mut s = toggle_state.borrow_mut();
-                                            if !s.expanded.remove(&toggle_path) {
+                                            if s.expanded.remove(&toggle_path) {
+                                                false
+                                            } else {
                                                 s.expanded.insert(toggle_path.clone());
+                                                true
                                             }
-                                        }
+                                        };
                                         notify(&toggle_entity, cx);
+                                        if let Some(f) = &toggle_expand {
+                                            f(toggle_path.clone(), now_expanded, window, cx);
+                                        }
                                         cx.stop_propagation();
                                     })
                                 })
@@ -666,6 +712,7 @@ impl RenderOnce for TreeView {
                 let click_entity = entity.clone();
                 let click_focus = focus.clone();
                 let click_select = on_select.clone();
+                let click_expand = on_expand.clone();
                 let click_path = row.path.clone();
                 let click_has_children = row.has_children;
                 let label_color = if is_selected && !disabled {
@@ -694,12 +741,19 @@ impl RenderOnce for TreeView {
                         d.on_mouse_down(MouseButton::Left, move |event, window, cx| {
                             click_focus.focus(window, cx);
                             if event.click_count >= 2 && click_has_children {
-                                let mut s = click_state.borrow_mut();
-                                if !s.expanded.remove(&click_path) {
-                                    s.expanded.insert(click_path.clone());
-                                }
-                                drop(s);
+                                let now_expanded = {
+                                    let mut s = click_state.borrow_mut();
+                                    if s.expanded.remove(&click_path) {
+                                        false
+                                    } else {
+                                        s.expanded.insert(click_path.clone());
+                                        true
+                                    }
+                                };
                                 notify(&click_entity, cx);
+                                if let Some(f) = &click_expand {
+                                    f(click_path.clone(), now_expanded, window, cx);
+                                }
                             }
                             if let Some(f) = &click_select {
                                 f(click_path.clone(), window, cx);
@@ -778,6 +832,7 @@ impl RenderOnce for TreeView {
                         let key = event.keystroke.key.as_str();
                         let mut select: Option<Vec<usize>> = None;
                         let mut changed = false;
+                        let mut expand_events: Vec<(Vec<usize>, bool)> = Vec::new();
                         {
                             let mut s = key_state.borrow_mut();
                             match key {
@@ -808,6 +863,7 @@ impl RenderOnce for TreeView {
                                         if *has_children && !*expanded {
                                             s.expanded.insert(path.clone());
                                             changed = true;
+                                            expand_events.push((path.clone(), true));
                                         } else if *expanded && i + 1 < key_rows.len() {
                                             select = Some(key_rows[i + 1].0.clone());
                                         }
@@ -819,6 +875,7 @@ impl RenderOnce for TreeView {
                                         if *expanded {
                                             s.expanded.remove(path);
                                             changed = true;
+                                            expand_events.push((path.clone(), false));
                                         } else if path.len() > 1 {
                                             select = Some(path[..path.len() - 1].to_vec());
                                         }
@@ -828,10 +885,14 @@ impl RenderOnce for TreeView {
                                     if let Some(i) = cur {
                                         let (path, has_children, _) = &key_rows[i];
                                         if *has_children {
-                                            if !s.expanded.remove(path) {
+                                            let now = if s.expanded.remove(path) {
+                                                false
+                                            } else {
                                                 s.expanded.insert(path.clone());
-                                            }
+                                                true
+                                            };
                                             changed = true;
+                                            expand_events.push((path.clone(), now));
                                         }
                                     }
                                 }
@@ -841,17 +902,21 @@ impl RenderOnce for TreeView {
                                     {
                                         s.expanded.insert(key_rows[i].0.clone());
                                         changed = true;
+                                        expand_events.push((key_rows[i].0.clone(), true));
                                     }
                                 }
                                 "-" => {
                                     if let Some(i) = cur {
                                         s.expanded.remove(&key_rows[i].0);
                                         changed = true;
+                                        expand_events.push((key_rows[i].0.clone(), false));
                                     }
                                 }
                                 "*" => {
                                     for path in &all_paths {
-                                        s.expanded.insert(path.clone());
+                                        if s.expanded.insert(path.clone()) {
+                                            expand_events.push((path.clone(), true));
+                                        }
                                     }
                                     changed = true;
                                 }
@@ -869,6 +934,11 @@ impl RenderOnce for TreeView {
                         }
                         if changed {
                             notify(&key_entity, cx);
+                        }
+                        if let Some(f) = &key_expand {
+                            for (path, now) in expand_events {
+                                f(path, now, window, cx);
+                            }
                         }
                         if let (Some(path), Some(f)) = (select, &key_select) {
                             f(path, window, cx);
@@ -1121,6 +1191,7 @@ pub struct ListView {
     disabled: bool,
     on_select: Option<crate::common::SelectHandler>,
     on_sort: Option<crate::common::SelectHandler>,
+    on_activate: Option<crate::common::SelectHandler>,
 }
 
 impl ListView {
@@ -1136,6 +1207,7 @@ impl ListView {
             disabled: false,
             on_select: None,
             on_sort: None,
+            on_activate: None,
         }
     }
     pub fn items(mut self, items: Vec<ListViewItem>) -> Self {
@@ -1168,6 +1240,11 @@ impl ListView {
     }
     pub fn on_sort(mut self, f: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
         self.on_sort = Some(Rc::new(f));
+        self
+    }
+    /// Double-click or Enter on an item (Explorer's "open").
+    pub fn on_activate(mut self, f: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
+        self.on_activate = Some(Rc::new(f));
         self
     }
 }
@@ -1255,7 +1332,26 @@ impl RenderOnce for ListView {
         };
 
         // ---- item element builders
+        let on_activate = self.on_activate;
         let make_click = |index: usize| {
+            let handler = on_select.clone();
+            let activate = on_activate.clone();
+            let click_focus = focus.clone();
+            move |event: &gpui_kit::MouseDownEvent, window: &mut Window, cx: &mut App| {
+                click_focus.focus(window, cx);
+                if let Some(f) = &handler {
+                    f(index, window, cx);
+                }
+                if event.click_count >= 2
+                    && let Some(f) = &activate
+                {
+                    f(index, window, cx);
+                }
+            }
+        };
+        // Right-click selects first, so a context menu wrapped around
+        // the list acts on the item under the pointer.
+        let make_right_click = |index: usize| {
             let handler = on_select.clone();
             let click_focus = focus.clone();
             move |_: &gpui_kit::MouseDownEvent, window: &mut Window, cx: &mut App| {
@@ -1352,6 +1448,7 @@ impl RenderOnce for ListView {
                             .when(is_sel, |d| d.bg(selection_bg(scheme, focused)))
                             .when(!disabled, |d| {
                                 d.on_mouse_down(MouseButton::Left, make_click(i))
+                                    .on_mouse_down(MouseButton::Right, make_right_click(i))
                             })
                             .children(cells)
                             .into_any_element()
@@ -1388,6 +1485,7 @@ impl RenderOnce for ListView {
                             .overflow_hidden()
                             .when(!disabled, |d| {
                                 d.on_mouse_down(MouseButton::Left, make_click(i))
+                                    .on_mouse_down(MouseButton::Right, make_right_click(i))
                             })
                             .child(
                                 div()
@@ -1458,6 +1556,7 @@ impl RenderOnce for ListView {
                                 .overflow_hidden()
                                 .when(!disabled, |d| {
                                     d.on_mouse_down(MouseButton::Left, make_click(i))
+                                        .on_mouse_down(MouseButton::Right, make_right_click(i))
                                 })
                                 .when_some(item.icon, |d, kind| {
                                     d.child(
@@ -1521,6 +1620,7 @@ impl RenderOnce for ListView {
         let key_state = state.clone();
         let key_entity = entity.clone();
         let key_select = on_select.clone();
+        let key_activate = on_activate.clone();
         let wheel_state = state.clone();
         let wheel_entity = entity.clone();
         let scroll_handler_state = state.clone();
@@ -1572,6 +1672,13 @@ impl RenderOnce for ListView {
                             }
                         };
                         let key = event.keystroke.key.as_str();
+                        if key == "enter" {
+                            if let Some(f) = &key_activate {
+                                f(cur, window, cx);
+                            }
+                            cx.stop_propagation();
+                            return;
+                        }
                         let next: Option<usize> = match key {
                             "down" => {
                                 Some((cur as isize + down_step).clamp(0, total as isize - 1)
@@ -4216,10 +4323,13 @@ impl RenderOnce for Pager {
 struct ComboExState {
     open: bool,
     highlight: usize,
+    measured_width: f32,
 }
 
 /// ComboBox with a 16px icon in the field and in every dropdown row.
-/// Keyboard / Esc / outside-click behavior matches ComboBox.
+/// Keyboard / Esc / outside-click behavior matches ComboBox. With
+/// [`ComboBoxEx::editable`] the field is a real text input (the
+/// Explorer address bar); `width(0.0)` stretches to the container.
 #[derive(IntoElement)]
 pub struct ComboBoxEx {
     id: ElementId,
@@ -4229,6 +4339,7 @@ pub struct ComboBoxEx {
     width: f32,
     disabled: bool,
     on_select: Option<crate::common::SelectHandler>,
+    input: Option<Entity<InputState>>,
 }
 
 impl ComboBoxEx {
@@ -4241,7 +4352,15 @@ impl ComboBoxEx {
             width: 180.0,
             disabled: false,
             on_select: None,
+            input: None,
         }
+    }
+    /// Editable field backed by this input state; typing and Enter
+    /// are the application's (subscribe to the state), the dropdown
+    /// still reports through `on_select`.
+    pub fn editable(mut self, input: Entity<InputState>) -> Self {
+        self.input = Some(input);
+        self
     }
     pub fn items(mut self, items: Vec<(String, IconKind)>) -> Self {
         self.items = items;
@@ -4272,9 +4391,17 @@ impl RenderOnce for ComboBoxEx {
         let (entity, state) = shared::<ComboExState>(&self.id, "state", window, cx);
         let focus = focus_handle(&self.id, window, cx);
         let focused = focus.is_focused(window) && !disabled;
-        let (open, highlight) = {
+        let (open, highlight, measured_width) = {
             let s = state.borrow();
-            (s.open && !disabled, s.highlight)
+            (s.open && !disabled, s.highlight, s.measured_width)
+        };
+        let editable = self.input.is_some();
+        let field_width = if self.width > 0.0 {
+            self.width
+        } else if measured_width > 0.0 {
+            measured_width
+        } else {
+            320.0
         };
         let selected = self.selected.min(self.items.len().saturating_sub(1));
         let current = self.items.get(selected).cloned();
@@ -4288,9 +4415,15 @@ impl RenderOnce for ComboBoxEx {
         let key_entity = entity.clone();
         let key_select = on_select.clone();
 
+        let bounds_state = state.clone();
+        let bounds_entity = entity.clone();
+        let button_toggle_state = state.clone();
+        let button_toggle_entity = entity.clone();
+        let button_focus = focus.clone();
         let trigger = base_font(scheme)
             .id((self.id.clone(), "trigger"))
-            .w(px(self.width))
+            .when(self.width > 0.0, |d| d.w(px(self.width)))
+            .when(self.width <= 0.0, |d| d.flex_1())
             .h(px(metrics::COMBO_HEIGHT))
             .flex()
             .flex_row()
@@ -4298,16 +4431,20 @@ impl RenderOnce for ComboBoxEx {
                 d.track_focus(&focus.tab_index(0).tab_stop(true))
                     // Mouse-down, not click, for the same reason as
                     // ComboBox: Enter/Space must not reopen the list.
-                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                        toggle_focus.focus(window, cx);
-                        {
-                            let mut s = toggle_state.borrow_mut();
-                            s.open = !s.open;
-                            if s.open {
-                                s.highlight = selected;
+                    // Editable: the field belongs to the text input,
+                    // only the arrow button toggles (below).
+                    .when(!editable, |d| {
+                        d.on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                            toggle_focus.focus(window, cx);
+                            {
+                                let mut s = toggle_state.borrow_mut();
+                                s.open = !s.open;
+                                if s.open {
+                                    s.highlight = selected;
+                                }
                             }
-                        }
-                        notify(&toggle_entity, cx);
+                            notify(&toggle_entity, cx);
+                        })
                     })
                     .on_key_down(move |event, window, cx| {
                         if total == 0 {
@@ -4331,11 +4468,13 @@ impl RenderOnce for ComboBoxEx {
                                 set(false, selected, cx);
                                 cx.stop_propagation();
                             }
-                            "enter" | "space" if !is_open => {
+                            "enter" | "space" if !is_open && !editable => {
                                 set(true, selected, cx);
                                 cx.stop_propagation();
                             }
-                            "enter" | "space" => {
+                            // Editable + closed: Enter/Space belong
+                            // to the text input (address navigation).
+                            "enter" | "space" if is_open => {
                                 set(false, hl, cx);
                                 if let Some(f) = &key_select {
                                     f(hl, window, cx);
@@ -4350,7 +4489,7 @@ impl RenderOnce for ComboBoxEx {
                                 set(true, selected, cx);
                                 cx.stop_propagation();
                             }
-                            "down" | "up" => {
+                            "down" | "up" if is_open || !editable => {
                                 let dir: isize = if ks.key == "down" { 1 } else { -1 };
                                 if is_open {
                                     let next =
@@ -4405,30 +4544,72 @@ impl RenderOnce for ComboBoxEx {
                                 .mr(px(3.0))
                                 .child(icon(kind, metrics::ICON_SMALL, scheme, disabled)),
                         )
-                        .child(data_label(
-                            &label,
-                            scheme,
-                            if focused && !open {
-                                scheme.highlight_text
-                            } else {
-                                scheme.window_text
-                            },
-                            disabled,
-                        ))
+                        .when(!editable, |d| {
+                            d.child(data_label(
+                                &label,
+                                scheme,
+                                if focused && !open {
+                                    scheme.highlight_text
+                                } else {
+                                    scheme.window_text
+                                },
+                                disabled,
+                            ))
+                        })
+                    })
+                    .when_some(self.input.clone(), |d, input| {
+                        d.child(div().flex_1().h_full().child(Input::new(&input)))
                     })
                     .child(bevel_overlay(BevelStyle::Sunken, scheme)),
             )
             .child(
-                arrow_face(
-                    (self.id.clone(), "button").into(),
-                    scheme,
-                    Triangle::Down,
-                    open,
-                    disabled,
+                div()
+                    .id((self.id.clone(), "button-wrap"))
+                    .flex_none()
+                    .when(editable && !disabled, |d| {
+                        d.on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                            button_focus.focus(window, cx);
+                            {
+                                let mut s = button_toggle_state.borrow_mut();
+                                s.open = !s.open;
+                                if s.open {
+                                    s.highlight = selected;
+                                }
+                            }
+                            notify(&button_toggle_entity, cx);
+                            cx.stop_propagation();
+                        })
+                    })
+                    .child(
+                        arrow_face(
+                            (self.id.clone(), "button").into(),
+                            scheme,
+                            Triangle::Down,
+                            open,
+                            disabled,
+                        )
+                        .w(px(metrics::COMBO_BUTTON_WIDTH))
+                        .h(px(metrics::COMBO_HEIGHT))
+                        .flex_none(),
+                    ),
+            )
+            .child(
+                canvas(
+                    move |bounds, _, cx| {
+                        let width = f32::from(bounds.size.width);
+                        let mut s = bounds_state.borrow_mut();
+                        if (s.measured_width - width).abs() > 0.5 {
+                            s.measured_width = width;
+                            drop(s);
+                            notify(&bounds_entity, cx);
+                        }
+                    },
+                    |_, _, _, _| {},
                 )
-                .w(px(metrics::COMBO_BUTTON_WIDTH))
-                .h_full()
-                .flex_none(),
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
             );
 
         let mut popup = Popup::new((self.id.clone(), "popup"), trigger).anchor(Anchor::TopLeft);
@@ -4508,7 +4689,7 @@ impl RenderOnce for ComboBoxEx {
                 base_font(scheme)
                     .id((self.id.clone(), "dropdown"))
                     .relative()
-                    .w(px(self.width))
+                    .w(px(field_width))
                     .bg(scheme.window)
                     .p(px(metrics::LIST_PADDING))
                     .flex()

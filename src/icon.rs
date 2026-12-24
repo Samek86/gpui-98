@@ -42,6 +42,15 @@ pub enum IconKind {
     Play,
     Pause,
     Stop,
+    Back,
+    Forward,
+    Up,
+    Cut,
+    Copy,
+    Paste,
+    Delete,
+    Properties,
+    Views,
 }
 
 struct Painter {
@@ -373,6 +382,84 @@ fn draw(kind: IconKind, p: &Painter, w: &mut gpui_kit::Window, scheme: Scheme) {
         IconKind::Stop => {
             p.rect(w, 3.0, 3.0, 10.0, 10.0, RED);
             p.frame(w, 3.0, 3.0, 10.0, 10.0, BLACK);
+        }
+        IconKind::Back | IconKind::Forward | IconKind::Up => {
+            // Chunky green navigation arrow (IE4 toolbar style).
+            for i in 0..7 {
+                let inset = (i as f32 - 3.0).abs();
+                match kind {
+                    IconKind::Back => p.rect(
+                        w,
+                        2.0 + inset,
+                        3.0 + i as f32 * 1.4,
+                        6.0 - inset,
+                        1.4,
+                        GREEN,
+                    ),
+                    IconKind::Forward => {
+                        p.rect(w, 8.0, 3.0 + i as f32 * 1.4, 6.0 - inset, 1.4, GREEN)
+                    }
+                    _ => p.rect(
+                        w,
+                        5.0 + inset * 0.7,
+                        2.0 + i as f32,
+                        6.0 - inset * 1.4,
+                        1.0,
+                        GREEN,
+                    ),
+                }
+            }
+            match kind {
+                IconKind::Back => p.rect(w, 8.0, 6.0, 6.0, 4.0, GREEN),
+                IconKind::Forward => p.rect(w, 2.0, 6.0, 6.0, 4.0, GREEN),
+                _ => p.rect(w, 6.0, 9.0, 4.0, 5.0, GREEN),
+            }
+        }
+        IconKind::Cut => {
+            p.disc(w, 4.0, 12.0, 2.0, GRAY);
+            p.disc(w, 4.0, 4.0, 2.0, GRAY);
+            for i in 0..9 {
+                p.rect(w, 5.0 + i as f32, 11.0 - i as f32, 2.0, 1.0, NAVY);
+                p.rect(w, 5.0 + i as f32, 4.0 + i as f32, 2.0, 1.0, NAVY);
+            }
+        }
+        IconKind::Copy => {
+            p.rect(w, 5.0, 1.0, 9.0, 12.0, WHITE);
+            p.frame(w, 5.0, 1.0, 9.0, 12.0, BLACK);
+            p.rect(w, 2.0, 4.0, 9.0, 12.0, WHITE);
+            p.frame(w, 2.0, 4.0, 9.0, 12.0, BLACK);
+            for i in 0..3 {
+                p.rect(w, 4.0, 7.0 + i as f32 * 2.0, 5.0, 1.0, NAVY);
+            }
+        }
+        IconKind::Paste => {
+            p.rect(w, 3.0, 2.0, 10.0, 13.0, YELLOW);
+            p.frame(w, 3.0, 2.0, 10.0, 13.0, BLACK);
+            p.rect(w, 5.0, 0.0, 6.0, 3.0, GRAY);
+            p.frame(w, 5.0, 0.0, 6.0, 3.0, BLACK);
+            p.rect(w, 5.0, 6.0, 6.0, 7.0, WHITE);
+            p.frame(w, 5.0, 6.0, 6.0, 7.0, BLACK);
+        }
+        IconKind::Delete => {
+            for i in 0..10 {
+                p.rect(w, 3.0 + i as f32, 3.0 + i as f32, 2.0, 1.0, RED);
+                p.rect(w, 12.0 - i as f32, 3.0 + i as f32, 2.0, 1.0, RED);
+            }
+        }
+        IconKind::Properties => {
+            p.rect(w, 3.0, 1.0, 9.0, 14.0, WHITE);
+            p.frame(w, 3.0, 1.0, 9.0, 14.0, BLACK);
+            for i in 0..3 {
+                p.rect(w, 5.0, 4.0 + i as f32 * 3.0, 1.0, 1.0, RED);
+                p.rect(w, 7.0, 4.0 + i as f32 * 3.0, 3.0, 1.0, NAVY);
+            }
+        }
+        IconKind::Views => {
+            for (x, y) in [(2.0, 2.0), (9.0, 2.0), (2.0, 9.0), (9.0, 9.0)] {
+                p.rect(w, x, y, 5.0, 5.0, WHITE);
+                p.frame(w, x, y, 5.0, 5.0, BLACK);
+                p.rect(w, x + 1.0, y + 1.0, 3.0, 1.0, BLUE);
+            }
         }
     }
 }

@@ -42,6 +42,9 @@ gpui = { path = "vendor/gpui" }
 [[example]]
 name = "gallery"
 
+[[example]]
+name = "explorer"
+
 [profile.release]
 strip = "symbols"
 

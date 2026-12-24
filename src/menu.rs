@@ -12,8 +12,8 @@ use std::rc::Rc;
 use gpui_kit::base::Popup;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Anchor, AnyElement, App, ElementId, Entity, FocusHandle, IntoElement, RenderOnce, Styled,
-    Subscription, Window, div, px,
+    Anchor, AnyElement, App, ElementId, Entity, FocusHandle, IntoElement, Pixels, Point,
+    RenderOnce, Styled, Subscription, Window, anchored, deferred, div, px,
 };
 use gpui_kit::{InteractiveElement as _, ParentElement as _, StatefulInteractiveElement as _};
 
@@ -456,6 +456,7 @@ pub struct MenuPopup {
     items: Vec<MenuItem>,
     open: bool,
     anchor: Anchor,
+    at: Option<Point<Pixels>>,
     on_select: Option<MenuSelectHandler>,
     on_open_change: Option<crate::common::OpenChangeHandler>,
     children: Vec<AnyElement>,
@@ -469,6 +470,7 @@ impl MenuPopup {
             items: Vec::new(),
             open: false,
             anchor: Anchor::TopLeft,
+            at: None,
             on_select: None,
             on_open_change: None,
             children: Vec::new(),
@@ -484,6 +486,12 @@ impl MenuPopup {
     }
     pub fn anchor(mut self, anchor: Anchor) -> Self {
         self.anchor = anchor;
+        self
+    }
+    /// Open at this window position (the cursor, for context menus)
+    /// instead of under the trigger.
+    pub fn at(mut self, position: Point<Pixels>) -> Self {
+        self.at = Some(position);
         self
     }
     pub fn on_select(mut self, f: impl Fn(String, &mut Window, &mut App) + 'static) -> Self {
@@ -618,8 +626,10 @@ impl RenderOnce for MenuPopup {
         let trigger = div()
             .id((self.id.clone(), "trigger"))
             .children(self.children);
-        let mut popup = Popup::new((self.id.clone(), "popup"), trigger).anchor(self.anchor);
-        if self.open {
+        if !self.open {
+            return trigger.into_any_element();
+        }
+        {
             let hover_state = state.clone();
             let on_hover: HoverHandler = Rc::new(move |ii, cx| {
                 hover_state.update(cx, |s, cx| {
@@ -651,7 +661,7 @@ impl RenderOnce for MenuPopup {
                     f(false, window, cx);
                 }
             });
-            popup = popup.content(menu_content(
+            let content = menu_content(
                 self.id.clone(),
                 scheme,
                 self.items,
@@ -659,9 +669,19 @@ impl RenderOnce for MenuPopup {
                 on_hover,
                 on_choose,
                 on_dismiss,
-            ));
+            );
+            if let Some(position) = self.at {
+                return div()
+                    .relative()
+                    .child(trigger)
+                    .child(deferred(anchored().position(position).child(content)))
+                    .into_any_element();
+            }
+            Popup::new((self.id.clone(), "popup"), trigger)
+                .anchor(self.anchor)
+                .content(content)
+                .into_any_element()
         }
-        popup
     }
 }
 
@@ -878,6 +898,13 @@ impl RenderOnce for ContextMenu {
         let scheme = self.scheme;
         let open_state = window.use_keyed_state((self.id.clone(), "ctx-open"), cx, |_, _| false);
         let open = *open_state.read(cx);
+        let pos_state =
+            window.use_keyed_state(
+                (self.id.clone(), "ctx-pos"),
+                cx,
+                |_, _| None::<Point<Pixels>>,
+            );
+        let position = *pos_state.read(cx);
         let focus = window
             .use_keyed_state((self.id.clone(), "ctx-focus"), cx, |_, cx| {
                 cx.focus_handle()
@@ -896,13 +923,18 @@ impl RenderOnce for ContextMenu {
             }
         };
         let down_open = set_open.clone();
+        let down_pos = pos_state.clone();
         let down_focus = focus.clone();
         let key_open = set_open.clone();
         let trigger = div()
             .id((self.id.clone(), "trigger"))
             .track_focus(&focus.tab_index(0).tab_stop(false))
-            .on_mouse_down(gpui_kit::MouseButton::Right, move |_, window, cx| {
+            .on_mouse_down(gpui_kit::MouseButton::Right, move |event, window, cx| {
                 down_focus.focus(window, cx);
+                down_pos.update(cx, |pos, cx| {
+                    *pos = Some(event.position);
+                    cx.notify();
+                });
                 down_open(true, cx);
                 cx.stop_propagation();
             })
@@ -919,6 +951,7 @@ impl RenderOnce for ContextMenu {
         let mut popup = MenuPopup::new(self.id.clone(), scheme)
             .items(self.items)
             .open(open)
+            .when_some(position, |p, position| p.at(position))
             .on_open_change(move |value, _, cx| change_open(value, cx))
             .child(trigger);
         if let Some(f) = self.on_select {
