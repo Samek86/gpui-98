@@ -833,32 +833,6 @@ impl RenderOnce for MenuBar {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn items() -> Vec<MenuItem> {
-        vec![
-            MenuItem::new("new", "新規(&N)"),
-            MenuItem::separator(),
-            MenuItem::new("undo", "元に戻す(&U)").disabled(true),
-            MenuItem::new("exit", "終了(&X)"),
-        ]
-    }
-
-    #[test]
-    fn step_skips_separator_and_disabled() {
-        let items = items();
-        assert_eq!(first_selectable(&items), Some(0));
-        assert_eq!(last_selectable(&items), Some(3));
-        assert_eq!(step_selectable(&items, None, 1), Some(0));
-        assert_eq!(step_selectable(&items, None, -1), Some(3));
-        assert_eq!(step_selectable(&items, Some(0), 1), Some(3));
-        assert_eq!(step_selectable(&items, Some(3), 1), Some(0));
-        assert_eq!(step_selectable(&items, Some(0), -1), Some(3));
-    }
-}
-
 /// Right-click context menu: the shared [`MenuPopup`] opened by a
 /// right click (or Shift+F10) on its children, with the same Esc /
 /// outside-click dismissal (click consumed), arrows and access keys.
@@ -962,5 +936,31 @@ impl RenderOnce for ContextMenu {
             popup = popup.on_select(move |id, window, cx| f(id, window, cx));
         }
         popup
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn items() -> Vec<MenuItem> {
+        vec![
+            MenuItem::new("new", "新規(&N)"),
+            MenuItem::separator(),
+            MenuItem::new("undo", "元に戻す(&U)").disabled(true),
+            MenuItem::new("exit", "終了(&X)"),
+        ]
+    }
+
+    #[test]
+    fn step_skips_separator_and_disabled() {
+        let items = items();
+        assert_eq!(first_selectable(&items), Some(0));
+        assert_eq!(last_selectable(&items), Some(3));
+        assert_eq!(step_selectable(&items, None, 1), Some(0));
+        assert_eq!(step_selectable(&items, None, -1), Some(3));
+        assert_eq!(step_selectable(&items, Some(0), 1), Some(3));
+        assert_eq!(step_selectable(&items, Some(3), 1), Some(0));
+        assert_eq!(step_selectable(&items, Some(0), -1), Some(3));
     }
 }
