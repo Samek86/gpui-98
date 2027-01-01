@@ -47,6 +47,13 @@ name = "gallery"
 [[example]]
 name = "explorer"
 
+[profile.dev]
+# Line numbers are enough for panics/backtraces; full debug info bloats target/.
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 strip = "symbols"
 
